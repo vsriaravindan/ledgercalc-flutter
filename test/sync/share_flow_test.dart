@@ -1,0 +1,288 @@
+// End-to-end sharing through the app's own layers: the store, the shared
+// repository and the local database, with only the network faked.
+//
+// This is the "sharing is not working" report turned into a test. It walks the
+// exact path the person takes: set a name, share a ledger, join from a second
+// device, and check the entries actually arrive — then the other way round.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ledgercalc/src/data/db.dart';
+import 'package:ledgercalc/src/data/ledger_repository.dart';
+import 'package:ledgercalc/src/state/ledger_store.dart';
+import 'package:ledgercalc/src/sync/shared_ledger_repository.dart';
+import 'package:ledgercalc/src/sync/sync_transport.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'fake_transport.dart';
+
+/// One phone: its own database, its own device id, and a sync repository over a
+/// transport that may be shared with another phone (a phone each side of the
+/// same fake server).
+class Phone {
+  Phone(this.name, this.transport);
+
+  final String name;
+  final FakeTransport transport;
+  late final Database db;
+  late final LedgerRepository repo;
+  late final LedgerStore store;
+
+  Future<void> boot() async {
+    final dir = Directory.systemTemp.createTempSync('lc_share_${name}_');
+    db = await Db.openAt('${dir.path}/ledger.db');
+    repo = LedgerRepository(db);
+    await repo.seedIfEmpty();
+    await repo.setSetting('device_id', 'dev-$name');
+    await repo.setSetting('display_name', name);
+    store = LedgerStore(repo);
+    await store.init();
+    await _attach();
+  }
+
+  /// Builds the sync layer the way the app does: the name comes from the
+  /// database at the moment the repository is made, not from a field captured
+  /// at construction.
+  Future<void> _attach() async {
+    store.attachSync(SharedLedgerRepository(
+      transport: transport,
+      ids: SettingSyncIdStore(repo),
+      sink: LedgerRepositorySink(repo),
+      deviceId: 'dev-$name',
+      displayName: await repo.setting('display_name', ''),
+    ));
+  }
+
+  /// Simulates a restart after a rename: the repository is rebuilt from the
+  /// database, which is what the app does at launch and whenever the name
+  /// changes (see main.dart's name watcher).
+  Future<void> rename(String to) async {
+    await store.setDisplayName(to);
+    await _attach();
+  }
+
+  Future<void> close() async => db.close();
+}
+
+void main() {
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+
+  test('a shared ledger reaches a second phone, and edits come back', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    final mate = Phone('visga', server);
+    await owner.boot();
+    await mate.boot();
+
+    // The owner adds an entry, then shares.
+    await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 16000,
+      categoryId: 'transport',
+      note: 'petrol',
+    );
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    expect(share.code, isNotNull);
+    expect(share.code!.length, 6);
+    // One folder for one ledger, not two.
+    expect(server.folders.length, 1);
+
+    // The code is readable again without re-sharing.
+    final ownerGroupId = owner.store.snapshot.activeGroup!.id;
+    expect(await owner.store.shareCodeFor(ownerGroupId), share.code);
+
+    // The mate joins with that code.
+    final join = await mate.store.joinByCode(share.code!);
+    expect(join.ok, isTrue, reason: join.error ?? '');
+    expect(join.pulledEntries, 1, reason: 'the entry already there must arrive');
+
+    final mateRows = mate.store.snapshot.entries.where((e) => e.deletedAt == null).toList();
+    expect(mateRows.length, 1);
+    expect(mateRows.first.amountCents, 16000);
+    expect(mateRows.first.type, EntryType.expense);
+    expect(mateRows.first.note, 'petrol');
+
+    // The mate adds one; the owner pulls and sees it.
+    await mate.store.addEntry(
+      type: EntryType.income,
+      amountCents: 50000,
+      categoryId: 'refund',
+      note: 'half the petrol',
+    );
+    // Pushes are fire-and-forget so a dead network cannot block a local write,
+    // which means the test has to let them land before pulling.
+    await mate.store.flushPendingPushes();
+    final pulled = await owner.store.syncNow();
+    expect(pulled, greaterThan(0), reason: 'the owner must see a later entry');
+    final ownerRows = owner.store.snapshot.entries.where((e) => e.deletedAt == null).toList();
+    expect(ownerRows.any((e) => e.note == 'half the petrol'), isTrue,
+        reason: "the other phone's entry must arrive");
+
+    await owner.close();
+    await mate.close();
+  });
+
+  // The bug the person reported: the owner of a shared ledger presses "Pull new
+  // entries now" and their own entries come back a second time.
+  //
+  // A pulled row used to be given the local id "sh<folder>-<serverRowId>" while
+  // the row this device pushed kept its uuid, so the same entry existed twice.
+  // The pull now resolves the server row back to the uuid that pushed it, through
+  // the reverse index written at push time, and updates that row in place.
+  test('pulling your own folder must not duplicate the rows you pushed', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 16000,
+      categoryId: 'transport',
+      note: 'petrol',
+    );
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    await owner.store.flushPendingPushes();
+
+    final before = owner.store.snapshot.entries.where((e) => e.deletedAt == null).length;
+    expect(before, 1);
+
+    await owner.store.syncNow();
+    final after = owner.store.snapshot.entries.where((e) => e.deletedAt == null).toList();
+    expect(after.length, before,
+        reason: 'pulling your own folder returned ${after.length} rows for $before entries; '
+            'the pulled copy must map onto the entry that pushed it');
+
+    await owner.close();
+  });
+
+  test('pulling your own folder keeps the category the server cannot store', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 16000,
+      categoryId: 'transport',
+      note: 'petrol',
+    );
+    await owner.store.shareActiveGroup();
+    await owner.store.flushPendingPushes();
+
+    await owner.store.syncNow();
+
+    final rows = owner.store.snapshot.entries.where((e) => e.deletedAt == null).toList();
+    expect(rows, hasLength(1));
+    expect(rows.single.categoryId, 'transport',
+        reason: 'the server has no category column; a pull must not blank it');
+    expect(rows.single.note, 'petrol');
+  });
+
+  test('a delete made while offline stays deleted after a pull', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 16000,
+      categoryId: 'transport',
+      note: 'petrol',
+    );
+    await owner.store.shareActiveGroup();
+    await owner.store.flushPendingPushes();
+
+    // The connection dies, the person deletes the entry, then the network returns.
+    server.failWith = const SyncException('No internet connection.');
+    final id = owner.store.snapshot.entries.single.id;
+    await owner.store.deleteEntry(id);
+    server.failWith = null;
+
+    await owner.store.syncNow();
+
+    final rows = owner.store.snapshot.entries;
+    expect(rows, isEmpty,
+        reason: 'the tombstone was made offline; a live server row must not undo it, '
+            'and must not come back as a second live copy');
+    await owner.close();
+  });
+
+  test('a name set after launch is the name used when sharing', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    // Rename after the repository was already built, exactly as the app does
+    // when a person types their name in Settings a second after opening it.
+    await owner.rename('Sri Aravindan');
+
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    expect(server.folders.single.ownerName, 'Sri Aravindan',
+        reason: 'the folder must carry the current name, not the launch-time one');
+    expect(server.members_.single.displayName, 'Sri Aravindan');
+
+    await owner.close();
+  });
+
+  test('sharing twice reuses the folder instead of creating a second one', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    final first = await owner.store.shareActiveGroup();
+    final second = await owner.store.shareActiveGroup();
+    expect(first.ok && second.ok, isTrue);
+    expect(second.code, first.code);
+    expect(server.folders.length, 1, reason: 'one ledger, one server folder');
+
+    await owner.close();
+  });
+
+  test('a dead network never blocks saving an entry', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue);
+
+    // The connection dies after sharing.
+    server.failWith = const SyncException('No internet connection.');
+    final entry = await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 2500,
+      categoryId: 'food',
+      note: 'chai',
+    );
+    expect(entry, isNotNull, reason: 'the local write must still happen');
+    expect(
+      owner.store.snapshot.entries.any((e) => e.note == 'chai'),
+      isTrue,
+      reason: 'the entry must be on this device even with no network',
+    );
+
+    // And once the network is back, the pull reports what it can.
+    server.failWith = null;
+    await owner.store.syncNow();
+    await owner.close();
+  });
+
+  test('joining a code that does not exist fails with a plain sentence', () async {
+    final server = FakeTransport();
+    final mate = Phone('visga', server);
+    await mate.boot();
+
+    final r = await mate.store.joinByCode('123456');
+    expect(r.ok, isFalse);
+    expect(r.error, contains('No folder has that code'));
+    // A failed join must not leave a stray empty ledger behind.
+    final names = mate.store.snapshot.groups.map((g) => g.name).toList();
+    expect(names.where((n) => n == 'Shared'), isEmpty);
+
+    await mate.close();
+  });
+}

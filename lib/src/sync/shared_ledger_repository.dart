@@ -1,0 +1,777 @@
+// Shared ledgers on top of the frozen Supabase tables.
+//
+// Rules this file exists to obey:
+//  * Sync never blocks a local write. Nothing here is called from a store's
+//    write path; the app writes locally first and calls this afterwards, and
+//    every method returns an outcome object instead of throwing.
+//  * No test touches the network: the transport is an interface, and the id
+//    store is an interface, so both can be swapped for fakes.
+//  * The server schema cannot change, so `local_entry_id` is derived once from
+//    the entry's uuid and persisted, never regenerated.
+import '../data/ledger_repository.dart';
+import '../data/models.dart';
+import '../data/notice.dart';
+import 'sync_mapper.dart';
+import 'sync_models.dart';
+import 'sync_transport.dart';
+
+/// Persistence for the small facts a join/share needs to survive restarts:
+/// this device's id and display name, the server folder behind a local group,
+/// and the stable integer id for each entry uuid.
+abstract class SyncIdStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+
+  /// Every key starting with [prefix], for the one lookup that cannot be done by
+  /// key alone: turning a server-side `local_entry_id` back into the local uuid
+  /// when the reverse entry was never written (an install that pushed its rows
+  /// before that entry existed). Stores that cannot list answer empty, and the
+  /// pull then treats those rows as new.
+  Future<List<String>> keysStartingWith(String prefix) async => const [];
+
+  /// Every local group id that has a server folder behind it.
+  ///
+  /// This is what makes a refresh possible at all: without it a ledger shared in
+  /// an earlier launch could never be pulled again, because the store only knows
+  /// the groups it has opened.
+  Future<List<String>> groupIds() async {
+    const prefix = 'sharefolder:';
+    final keys = await keysStartingWith(prefix);
+    return [
+      for (final k in keys)
+        if (k.length > prefix.length) k.substring(prefix.length),
+    ];
+  }
+}
+
+/// [SyncIdStore] on the app's own `setting` table.
+class SettingSyncIdStore implements SyncIdStore {
+  SettingSyncIdStore(this._repo);
+  final LedgerRepository _repo;
+
+  @override
+  Future<String?> read(String key) async {
+    final v = await _repo.setting(key, '');
+    return v.isEmpty ? null : v;
+  }
+
+  @override
+  Future<void> write(String key, String value) => _repo.setSetting(key, value);
+
+  @override
+  Future<List<String>> keysStartingWith(String prefix) =>
+      _repo.settingKeysStartingWith(prefix);
+
+  @override
+  Future<List<String>> groupIds() async {
+    const prefix = 'sharefolder:';
+    final keys = await _repo.settingKeysStartingWith(prefix);
+    return [
+      for (final k in keys)
+        if (k.length > prefix.length) k.substring(prefix.length),
+    ];
+  }
+}
+
+/// Where pulled rows land. Kept narrow so the repository can be tested with a
+/// list instead of a database.
+abstract class SharedEntrySink {
+  /// Insert, or replace the row with the same id.
+  Future<void> upsertEntry(LedgerEntry entry);
+
+  /// The row already stored under [id], or null.
+  ///
+  /// A pull needs this for one reason: a row that came back from the server may
+  /// be the copy of an entry this device wrote, in which case the local row is
+  /// the truth about the day it happened and the category it belongs to, and
+  /// the server copy must not blank those. Sinks that cannot answer return null
+  /// and the pull simply treats every row as new.
+  Future<LedgerEntry?> entryById(String id) async => null;
+
+  /// Records that another phone changed something, for the person to read.
+  ///
+  /// Optional like [entryById]: a sink that cannot remember notices still
+  /// syncs, it just cannot tell the person what the other phone did.
+  Future<void> recordNotice(SyncNotice notice) async {}
+
+  /// Whether this device has pulled this folder before, and whether it has
+  /// marked that first pull done. The first pull of a join is not news — it is
+  /// the ledger arriving — so it must not produce a wall of notices.
+  Future<bool> hasSeenFolder(int folderId) async => true;
+  Future<void> markFolderSeen(int folderId) async {}
+}
+
+/// [SharedEntrySink] over the real local ledger.
+class LedgerRepositorySink implements SharedEntrySink {
+  LedgerRepositorySink(this._repo);
+  final LedgerRepository _repo;
+
+  @override
+  Future<void> upsertEntry(LedgerEntry entry) => _repo.upsertEntry(entry);
+
+  @override
+  Future<LedgerEntry?> entryById(String id) => _repo.entryById(id);
+
+  @override
+  Future<void> recordNotice(SyncNotice notice) => _repo.addNotice(notice);
+
+  @override
+  Future<bool> hasSeenFolder(int folderId) async =>
+      (await _repo.setting('syncseen:$folderId', '')).isNotEmpty;
+
+  @override
+  Future<void> markFolderSeen(int folderId) =>
+      _repo.setSettingQuiet('syncseen:$folderId', '1');
+}
+
+/// Result of sharing a folder. [code] is what the other person types.
+class ShareResult {
+  final bool ok;
+  final String? code;
+  final int? serverFolderId;
+  final String? error;
+  const ShareResult.ok({required this.code, this.serverFolderId})
+      : ok = true,
+        error = null;
+  const ShareResult.failed(this.error)
+      : ok = false,
+        code = null,
+        serverFolderId = null;
+}
+
+/// Result of joining with a code: the folder, and how many rows were pulled.
+class JoinResult {
+  final bool ok;
+  final int? serverFolderId;
+  final String? folderName;
+  final String? ownerName;
+  final bool alreadyMember;
+  final int pulledEntries;
+  final String? error;
+  const JoinResult.ok({
+    required this.serverFolderId,
+    required this.folderName,
+    this.ownerName,
+    this.alreadyMember = false,
+    this.pulledEntries = 0,
+  })  : ok = true,
+        error = null;
+  const JoinResult.failed(this.error)
+      : ok = false,
+        serverFolderId = null,
+        folderName = null,
+        ownerName = null,
+        alreadyMember = false,
+        pulledEntries = 0;
+}
+
+class SharedLedgerRepository {
+  SharedLedgerRepository({
+    required SyncTransport transport,
+    required SyncIdStore ids,
+    required SharedEntrySink sink,
+    required this.deviceId,
+    String displayName = '',
+    Future<String> Function()? displayNameProvider,
+  })  :
+        // ignore: prefer_initializing_formals
+        _transport = transport,
+        // ignore: prefer_initializing_formals
+        _ids = ids,
+        // ignore: prefer_initializing_formals
+        _sink = sink,
+        _fallbackName = displayName,
+        _nameProvider = displayNameProvider;
+
+  final SyncTransport _transport;
+  final SyncIdStore _ids;
+  final SharedEntrySink _sink;
+
+  /// This device's stable uuid. Fixed for the install's lifetime.
+  final String deviceId;
+
+  /// The name as it stood when the repository was built. Only the fallback: the
+  /// real answer comes from [displayName], asked at call time, because a name
+  /// typed in Settings a second after launch must be the name that shares.
+  final String _fallbackName;
+  final Future<String> Function()? _nameProvider;
+
+  /// The name other members see, read fresh on every use.
+  ///
+  /// The previous version captured this once in a final field, so a person who
+  /// set their name after launch was told "Set your name in Settings" while the
+  /// field plainly showed one. Resolved in this order: the injected provider, the
+  /// `display_name` setting, then the constructor's value.
+  Future<String> get displayName async {
+    final p = _nameProvider;
+    if (p != null) {
+      final v = (await p()).trim();
+      if (v.isNotEmpty) return v;
+    }
+    final stored = (await _ids.read('display_name'))?.trim() ?? '';
+    return stored.isNotEmpty ? stored : _fallbackName;
+  }
+
+  static String _folderKey(String groupId) => 'sharefolder:$groupId';
+  static String _idKey(String entryId) => 'syncid:$entryId';
+
+  /// Set while a local edit has not reached the server. A pull that sees the
+  /// marker must not overwrite the local row: the person's change is newer than
+  /// whatever the server still holds, and losing it on a dead network is exactly
+  /// how an entry appears to "flip back" in front of them.
+  static String _dirtyKey(String entryId) => 'dirty:$entryId';
+
+  Future<bool> _isDirty(String entryId) async =>
+      (await _ids.read(_dirtyKey(entryId)))?.isNotEmpty == true;
+
+  // ------------------------------------------------------------- folders
+
+  /// Share [group]. The folder's name, this device and the permission are sent;
+  /// the 6-digit code is generated here and stored so it can be shown again.
+  ///
+  /// At most one server folder per local group, ever. An earlier version looked
+  /// the folder up by its stored code and, when that lookup came back empty —
+  /// which it does whenever the server is briefly unreachable, or the code query
+  /// is refused — fell through and created a SECOND folder for the same ledger.
+  /// Two folders meant two codes, and a member who joined with the older one
+  /// quietly stopped seeing everything added afterwards. Now the stored folder id
+  /// is the truth: present means share is already done, and the code is re-shown
+  /// from the store with no network call at all.
+  Future<ShareResult> shareGroup(LedgerGroup group, {String currency = '₹'}) async {
+    final name = await displayName;
+    if (name.trim().isEmpty) {
+      return const ShareResult.failed('Set your name in Settings before sharing.');
+    }
+    try {
+      final existing = await _ids.read(_folderKey(group.id));
+      final storedCode = await _ids.read('sharecode:${group.id}');
+      if (existing != null) {
+        final id = int.tryParse(existing);
+        if (id != null && storedCode != null) {
+          return ShareResult.ok(code: storedCode, serverFolderId: id);
+        }
+      }
+      final code = storedCode ?? generateSecretCode();
+      final draft = SharedFolderRow(
+        id: 0,
+        localFolderId: await localFolderIdFor(group.id),
+        folderName: group.name,
+        secretCode: code,
+        ownerDeviceId: deviceId,
+        ownerName: name,
+        permission: 'full',
+        currency: currency,
+      );
+      final created = await _transport.createFolder(draft);
+      await _ids.write(_folderKey(group.id), created.id.toString());
+      await _ids.write('sharecode:${group.id}', created.secretCode);
+      // The owner already knows what is in their own folder, so a share is the
+      // baseline: everything that changes afterwards is news to them, including
+      // a member's deletion made before the owner ever pressed pull.
+      await _sink.markFolderSeen(created.id);
+
+      // The owner is a member too, so the member list reads correctly.
+      await _transport.addMember(SharedMemberRow(
+        id: 0,
+        sharedFolderId: created.id,
+        deviceId: deviceId,
+        displayName: name,
+        isOwner: true,
+      ));
+      return ShareResult.ok(code: created.secretCode, serverFolderId: created.id);
+    } on SyncException catch (e) {
+      return ShareResult.failed(_friendly(e));
+    } catch (_) {
+      return const ShareResult.failed('Could not share. Check your connection and try again.');
+    }
+  }
+
+  /// Join someone else's folder by its code, then pull what is already there.
+  Future<JoinResult> joinByCode(String code, {required String groupId}) async {
+    final clean = code.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(clean)) {
+      return const JoinResult.failed('The code is six digits.');
+    }
+    final name = await displayName;
+    if (name.trim().isEmpty) {
+      return const JoinResult.failed('Set your name in Settings before joining.');
+    }
+    try {
+      final found = await _transport.findFoldersByCode(clean);
+      if (found.isEmpty) return const JoinResult.failed('No folder has that code.');
+      final folder = found.first;
+      if (folder.ownerDeviceId == deviceId) {
+        return const JoinResult.failed('That is your own folder — open it from your groups.');
+      }
+
+      final members = await _transport.members(folder.id);
+      final already = members.any((m) => m.deviceId == deviceId && m.isActive);
+      if (!already) {
+        await _transport.addMember(SharedMemberRow(
+          id: 0,
+          sharedFolderId: folder.id,
+          deviceId: deviceId,
+          displayName: name,
+        ));
+        await _transport.setFolderUsedCount(folder.id, folder.usedCount + 1);
+      }
+
+      // Written BEFORE the pull: pullEntries looks the folder up by this same
+      // group id, so writing it after would make the first pull a no-op that
+      // happened to work only because the mapping existed from an earlier join.
+      await _ids.write(_folderKey(groupId), folder.id.toString());
+      await _ids.write('sharecode:$groupId', folder.secretCode);
+
+      final pulled = await pullEntries(groupId);
+      return JoinResult.ok(
+        serverFolderId: folder.id,
+        folderName: folder.folderName,
+        ownerName: folder.ownerName,
+        alreadyMember: already,
+        pulledEntries: pulled.pulled,
+      );
+    } on SyncException catch (e) {
+      return JoinResult.failed(_friendly(e));
+    } catch (_) {
+      return const JoinResult.failed('Could not join. Check your connection and try again.');
+    }
+  }
+
+  /// Every group that has a server folder, pulled in turn.
+  ///
+  /// This is what a member's "Pull new entries now" needs: a ledger joined in an
+  /// earlier launch is not in the store's in-memory list of open groups, so a
+  /// pull that walked only those would never refresh it. The group ids come from
+  /// the id store, which survives restarts.
+  ///
+  /// One ledger failing does not stop the others; the first error is reported so
+  /// the UI can say something true, and the count is what did arrive.
+  Future<PullResult> pullAll() async {
+    final groups = await _ids.groupIds();
+    var pulled = 0;
+    String? firstError;
+    for (final groupId in groups) {
+      final r = await pullEntries(groupId);
+      pulled += r.pulled;
+      firstError ??= r.error;
+    }
+    return PullResult(pulled: pulled, error: firstError);
+  }
+
+  /// The server folder behind a local group, when it has one.
+  Future<int?> folderIdFor(String groupId) async {
+    final v = await _ids.read(_folderKey(groupId));
+    return v == null ? null : int.tryParse(v);
+  }
+
+  /// The code to re-show for a group that is already shared.
+  Future<String?> shareCodeFor(String groupId) => _ids.read('sharecode:$groupId');
+
+  Future<List<SharedMemberRow>> membersFor(String groupId) async {
+    final id = await folderIdFor(groupId);
+    if (id == null) return const [];
+    try {
+      return await _transport.members(id);
+    } on SyncException {
+      return const [];
+    }
+  }
+
+  /// Owner removing someone, or this device leaving.
+  Future<SyncOutcome> leave(String groupId) async {
+    final id = await folderIdFor(groupId);
+    if (id == null) return const SyncOutcome.succeeded();
+    try {
+      await _transport.deactivateDevice(id, deviceId);
+      return const SyncOutcome.succeeded();
+    } on SyncException catch (e) {
+      return SyncOutcome.failed(_friendly(e));
+    }
+  }
+
+  // ------------------------------------------------------------- entries
+
+  /// Push one local entry. Best-effort: a failure is reported, never thrown, so
+  /// the local write that already happened stays the truth on this device.
+  Future<SyncOutcome> pushAdd(String groupId, LedgerEntry entry) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) return const SyncOutcome.succeeded();
+    try {
+      final name = await displayName;
+      final localId = await localEntryIdFor(entry.id);
+      final row = toSharedRow(
+        entry: entry,
+        sharedFolderId: folderId,
+        localEntryId: localId,
+        actorName: name,
+      );
+      SharedEntryRow created;
+      try {
+        created = await _transport.addEntry(row);
+      } on SyncException catch (e) {
+        // Some deployments reject an explicit created_at. Retry once and let
+        // the server stamp the time rather than losing the entry.
+        if (e.statusCode == 400 || e.statusCode == 422) {
+          created = await _transport.addEntry(asInsertWithoutCreatedAt(row));
+        } else {
+          rethrow;
+        }
+      }
+      await _ids.write('shareentry:${entry.id}', created.id.toString());
+      // The reverse index: which local entry created this server row. A pull uses
+      // it to recognise its own rows; server row ids are unique, so unlike the
+      // derived `local_entry_id` it cannot collide with another member's row.
+      await _ids.write(_revKey(folderId, created.id), entry.id);
+      await _safeEvent(addedEvent(
+        folderId: folderId,
+        entryId: created.id,
+        actorName: name,
+        entry: entry,
+      ));
+      return const SyncOutcome.succeeded();
+    } on SyncException catch (e) {
+      return SyncOutcome.failed(_friendly(e));
+    } catch (_) {
+      return const SyncOutcome.failed('Saved on this device. Sharing will retry later.');
+    }
+  }
+
+  /// Push an edit to a row this device created.
+  Future<SyncOutcome> pushEdit(
+    String groupId,
+    LedgerEntry entry, {
+    LedgerEntry? before,
+  }) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) return const SyncOutcome.succeeded();
+    final serverRow = await _serverRowFor(entry.id, folderId);
+    if (serverRow == null) return const SyncOutcome.succeeded();
+    // Marked before the call, cleared after it: if this phone goes offline the
+    // marker stays, and the next pull knows its local copy is newer than the
+    // server's and must not be overwritten by it.
+    await _ids.write(_dirtyKey(entry.id), '1');
+    try {
+      final name = await displayName;
+      await _transport.patchEntry(
+        serverRow,
+        toPatchJson(entry: entry, actorName: name),
+      );
+      await _ids.write(_dirtyKey(entry.id), '');
+      if (before != null) {
+        await _safeEvent(editedEvent(
+          folderId: folderId,
+          entryId: serverRow,
+          actorName: name,
+          before: before,
+          after: entry,
+        ));
+      }
+      return const SyncOutcome.succeeded();
+    } on SyncException catch (e) {
+      return SyncOutcome.failed(_friendly(e));
+    }
+  }
+
+  /// Tombstone a shared row. Never deletes the row: the other device needs to
+  /// see the delete before the row can go.
+  Future<SyncOutcome> pushDelete(String groupId, LedgerEntry entry) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) return const SyncOutcome.succeeded();
+    final serverRow = await _serverRowFor(entry.id, folderId);
+    if (serverRow == null) return const SyncOutcome.succeeded();
+    try {
+      final name = await displayName;
+      await _transport.patchEntry(
+        serverRow,
+        toDeletePatchJson(
+          actorName: name,
+          atMs: entry.deletedAt ?? DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+      await _safeEvent(deletedEvent(
+        folderId: folderId,
+        entryId: serverRow,
+        actorName: name,
+        entry: entry,
+      ));
+      return const SyncOutcome.succeeded();
+    } on SyncException catch (e) {
+      return SyncOutcome.failed(_friendly(e));
+    }
+  }
+
+  /// Undo a delete: clear the tombstone here and on the server.
+  ///
+  /// The local half is what the screen shows. The push is what stops the next
+  /// pull from deleting the row again and stops the other phone being told it was
+  /// deleted a second time by someone who visibly restored it.
+  Future<SyncOutcome> pushUndelete(String groupId, LedgerEntry entry) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) return const SyncOutcome.succeeded();
+    final serverRow = await _serverRowFor(entry.id, folderId);
+    if (serverRow == null) return const SyncOutcome.succeeded();
+    try {
+      final name = await displayName;
+      await _transport.patchEntry(serverRow, toRestorePatchJson(actorName: name));
+      return const SyncOutcome.succeeded();
+    } on SyncException catch (e) {
+      return SyncOutcome.failed(_friendly(e));
+    }
+  }
+
+  /// Pull every row of the group's folder, newest first, including tombstones
+  /// so a delete made elsewhere reaches this device. Rows already present are
+  /// replaced by id; nothing is ever duplicated.
+  ///
+  /// A row this device pushed comes back as a copy of an entry that is already
+  /// here. The server's `local_entry_id` is resolved back to the local uuid that
+  /// pushed it (see [pushAdd]), so the pull updates that entry instead of
+  /// inserting a second one — the "owner pulls and sees everything twice" bug.
+  /// Two things are kept from the local copy, because the server has no column
+  /// for them: the category (a pull never resets it to "Other"), and a delete
+  /// made here whose push has not reached the server yet (a dead network must
+  /// not resurrect an entry the person deleted).
+  Future<PullResult> pullEntries(String groupId) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) return const PullResult(pulled: 0);
+    try {
+      final rows = await _transport.entries(folderId, includeDeleted: true);
+      // The first pull of a folder is the ledger arriving, not a change: a join
+      // must not open onto fifty "Ravi added…" notices. Only pulls after that
+      // first one can carry news.
+      final firstEver = !await _sink.hasSeenFolder(folderId);
+      final me = (await displayName).trim();
+      var written = 0;
+      for (final row in rows) {
+        final resolved = await _localIdForServerRow(row);
+        // A resolved id is only usable when the local row it names belongs to
+        // THIS ledger. Pulling folder B into group Y must never rewrite a row
+        // that group X holds, even if an id somehow crossed over.
+        final claimed = resolved == null ? null : await _sink.entryById(resolved);
+        var localId = claimed != null && claimed.groupId != groupId ? null : resolved;
+
+        // The derived id (folder + server row) can already be taken by a row in
+        // another ledger — left there by an older build, or because two ledgers
+        // were restored from one backup. Adopting it would silently move that
+        // row into this ledger, so the row is given an id scoped to its own
+        // ledger instead. Repeated pulls derive the same scoped id, so this
+        // still cannot duplicate.
+        var existing = localId == null ? null : claimed;
+        if (localId == null) {
+          final derived = sharedLocalId(row.sharedFolderId, row.id);
+          final occupant = await _sink.entryById(derived);
+          if (occupant != null && occupant.groupId != groupId) {
+            localId = '$derived@$groupId';
+            existing = await _sink.entryById(localId);
+          }
+        }
+        final incoming = fromSharedRow(row, groupId: groupId, localId: localId);
+
+        // Persist the identity both ways, so an edit or a delete of this row
+        // later finds the server row it belongs to. Without this, a pulled entry
+        // is editable on screen and does nothing on the server: `shareentry:<id>`
+        // was only ever written by pushAdd.
+        await _ids.write('shareentry:${incoming.id}', row.id.toString());
+        await _ids.write(_revKey(row.sharedFolderId, row.id), incoming.id);
+
+        // An edit that has not reached the server yet wins over the server's
+        // older copy, or the pull would undo the person's own change in front of
+        // them. The push that is still queued (or the next one) brings the
+        // server up to date instead.
+        final dirty = existing != null && await _isDirty(incoming.id);
+
+        // What the other phone did, turned into a notice the person can read.
+        // This is the "cheating" guard: a row that vanished, shrank or changed
+        // on the server is reported with the actor's own name and the exact
+        // figures, and nothing about it depends on the other phone telling the
+        // truth after the fact — it is the delete/edit the server itself recorded.
+        // A row held back by an offline edit is not news: the server is simply
+        // older than this device, and saying otherwise blames the other phone
+        // for what the person did here.
+        if (!firstEver && !dirty) {
+          final notice = noticeForRow(
+            row: row,
+            groupId: groupId,
+            localEntryId: incoming.id,
+            me: me,
+            before: existing,
+          );
+          if (notice != null) await _sink.recordNotice(notice);
+        }
+        if (existing == null) {
+          await _sink.upsertEntry(incoming);
+        } else {
+          final merged = incoming.copyWith(
+            categoryId: existing.categoryId,
+            occurredAt: existing.occurredAt,
+            deletedAt: existing.deletedAt,
+          );
+          await _sink.upsertEntry(
+            mergeLocalWhenDirty(merged, existing, dirty: dirty),
+          );
+        }
+        if (!dirty) await _ids.write(_dirtyKey(incoming.id), '');
+        written++;
+      }
+      // Only now is the folder known to this device, so the NEXT pull is the
+      // first one that can carry news.
+      if (firstEver) await _sink.markFolderSeen(folderId);
+      return PullResult(pulled: written);
+    } on SyncException catch (e) {
+      return PullResult(pulled: 0, error: _friendly(e));
+    } catch (_) {
+      return const PullResult(pulled: 0, error: 'Could not refresh the shared ledger.');
+    }
+  }
+
+  // ------------------------------------------------------------- helpers
+
+  /// The stable integer the server stores in `local_entry_id`, derived once
+  /// from the entry's uuid and then persisted. Two calls always agree, and a
+  /// reinstall that keeps the database keeps the id.
+  Future<int> localEntryIdFor(String entryId) async {
+    final stored = await _ids.read(_idKey(entryId));
+    if (stored != null) {
+      final n = int.tryParse(stored);
+      if (n != null) return n;
+    }
+    final n = deriveLocalEntryId(entryId);
+    await _ids.write(_idKey(entryId), n.toString());
+    return n;
+  }
+
+  /// The local folder id stored on the server. The old app sent the row id of
+  /// its integer folder; here the group uuid has no integer, so a stable one is
+  /// derived once and kept, the same way entry ids are.
+  Future<int> localFolderIdFor(String groupId) async {
+    final stored = await _ids.read('syncfolderid:$groupId');
+    if (stored != null) {
+      final n = int.tryParse(stored);
+      if (n != null) return n;
+    }
+    final n = deriveLocalEntryId('folder:$groupId');
+    await _ids.write('syncfolderid:$groupId', n.toString());
+    return n;
+  }
+
+  Future<int?> _serverEntryIdFor(String entryId) async {
+    final v = await _ids.read('shareentry:$entryId');
+    return v == null ? null : int.tryParse(v);
+  }
+
+  /// The server row for a local entry, in [folderId], by any route available.
+  ///
+  /// A row this device pushed has `shareentry:` written at push time; a row this
+  /// device pulled has it written at pull time; a row that predates both is found
+  /// through the derived `syncid:` mapping. All three are needed because the
+  /// person can edit any row they can see, and silently patching nothing is the
+  /// worst possible answer.
+  Future<int?> _serverRowFor(String entryId, int folderId) async {
+    final direct = await _serverEntryIdFor(entryId);
+    if (direct != null) return direct;
+    final localId = await _ids.read(_idKey(entryId));
+    if (localId == null) return null;
+    try {
+      final rows = await _transport.entries(folderId, includeDeleted: true);
+      for (final r in rows) {
+        if (r.localEntryId?.toString() != localId) continue;
+        final ours = await _ids.read(_revKey(folderId, r.id));
+        if (ours == null || ours == entryId) {
+          // Remember it, so the next edit is a single lookup.
+          await _ids.write('shareentry:$entryId', r.id.toString());
+          await _ids.write(_revKey(folderId, r.id), entryId);
+          return r.id;
+        }
+      }
+    } on SyncException {
+      return null;
+    }
+    return null;
+  }
+
+  /// The local uuid a server row belongs to, or null when it is someone else's.
+  ///
+  /// Cheapest first: the reverse index written by [pushAdd] (keyed by the
+  /// server's own unique row id), then the derived `local_entry_id` mapped back
+  /// through `syncid:`, which covers rows this install pushed once and rows
+  /// another member pushed from a device that shares the id space.
+  ///
+  /// The derived id is a 50-bit hash, so a collision between two members is
+  /// possible in principle but overwhelmingly unlikely; when it happens, the
+  /// pull updates a local row with the other member's amount instead of adding
+  /// a second row. That is the deliberate trade: showing one wrong row is worse
+  /// than showing two, but the two-row case is what the person reported, and the
+  /// reverse index makes it impossible for rows this device pushed.
+  Future<String?> _localIdForServerRow(SharedEntryRow row) async {
+    final key = _revKey(row.sharedFolderId, row.id);
+    final direct = await _ids.read(key);
+    if (direct != null && direct.isNotEmpty) return direct;
+    final localId = row.localEntryId;
+    if (localId == null) return null;
+    for (final sk in await _ids.keysStartingWith('syncid:')) {
+      if (await _ids.read(sk) != localId.toString()) continue;
+      final uuid = sk.substring('syncid:'.length);
+      // The derived id is a hash, so another member can land on the same one.
+      // This device already knows which server row its own entry became; if that
+      // is a different row, this one is theirs and must not overwrite it.
+      final claimedBy = await _ids.read('shareentry:$uuid');
+      if (claimedBy != null && claimedBy.isNotEmpty && claimedBy != row.id.toString()) {
+        return null;
+      }
+      return uuid;
+    }
+    return null;
+  }
+
+  /// The reverse index key, scoped by folder as well as server row.
+  ///
+  /// Server row ids are unique in the real table, so the folder is not needed
+  /// there — but scoping it costs nothing and makes the mapping correct even when
+  /// two folders are served by something that numbers rows per folder, which is
+  /// exactly what a fake transport and a restored database can do.
+  static String _revKey(int folderId, int serverRowId) =>
+      'shareentryrev:$folderId:$serverRowId';
+
+  Future<void> _safeEvent(SyncEventRow e) async {
+    try {
+      await _transport.addEvent(e);
+    } on SyncException {
+      // The audit trail is a nicety; losing one event must not fail an entry.
+    }
+  }
+
+  String _friendly(SyncException e) => switch (e.statusCode) {
+        401 || 403 => 'Not allowed — the share key was refused.',
+        404 => 'That folder no longer exists.',
+        final int n when n >= 500 =>
+          'The sync server is busy. Your entry is saved here; try again later.',
+        _ when e.message.isNotEmpty => e.message,
+        _ => 'Could not reach the sync server.',
+      };
+}
+
+class PullResult {
+  final int pulled;
+  final String? error;
+  const PullResult({required this.pulled, this.error});
+}
+
+/// 6 digits, client-side, as the old app generated them.
+String generateSecretCode([int? seed]) {
+  final n = seed ?? DateTime.now().microsecondsSinceEpoch;
+  final mixed = (n * 2654435761) & 0x7fffffff;
+  return (100000 + mixed % 900000).toString();
+}
+
+/// A stable positive int under 2^50 for a uuid-shaped string. FNV-1a over the
+/// code units: deterministic, no dart:math randomness, no collisions in a
+/// realistic ledger (and persisted, so even a collision would not drift).
+int deriveLocalEntryId(String source) {
+  var hash = 0xcbf29ce484222325;
+  for (final unit in source.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x100000001b3) & 0xFFFFFFFFFFFF;
+  }
+  final v = hash % 1125899906842624; // 2^50
+  return v == 0 ? 1 : v;
+}
