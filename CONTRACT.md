@@ -23,7 +23,7 @@ test/domain/**  test/data/**
 lib/main.dart  lib/src/ui/**  pubspec.yaml  assets/**  android/**  linux/**
 test/ui/**
 ```
-the data layer may add pure-Dart deps to `pubspec.yaml` by message only; Frontend applies them.
+the data layer may add pure-Dart deps to `pubspec.yaml`; the UI layer applies them.
 Already available: `sqflite`, `sqflite_common_ffi`, `path`, `path_provider`, `intl`, `pdf`,
 `share_plus`.
 
@@ -37,7 +37,7 @@ Already available: `sqflite`, `sqflite_common_ffi`, `path`, `path_provider`, `in
 3. **No autosave.** The only writer of history is `commitEquals`. No timer, no lifecycle hook.
 4. **Every entry is typed** `income`/`expense` with a positive magnitude. Balance =
    `sum(income) − sum(expense)`, inclusive of soft-deleted rows excluded.
-5. All public API below is frozen. If a signature is impossible, message Frontend before
+5. All public API below is frozen. If a signature is impossible, raise it before
    working around it. Do not add a parallel API the UI cannot see.
 
 ## Signatures the data layer must produce
@@ -310,7 +310,7 @@ class UndoHandle { final String entryId; Future<void> undo(); }
 `commitEquals` is the ONLY writer of `calc_tape` and of history. It returns null when `eval`
 is an `Err` (nothing is written) and must not clear the tape.
 
-## Amendments (Frontend, frozen — read these too)
+## Amendments (frozen — read these too)
 
 **A1.** `LedgerStore` also exposes:
 ```dart
@@ -379,7 +379,7 @@ expression the calculator wrote.
 
 ## Verification
 
-Backend:
+Data layer:
 ```
 cd /home/ubuntu/projects/ledgercalc-flutter
 /home/ubuntu/flutter/bin/dart analyze lib/src/domain lib/src/data lib/src/state

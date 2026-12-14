@@ -9,7 +9,7 @@ void main() {
   test('the frozen tables answer and parse with the real schema', () async {
     final t = SupabaseTransport(timeout: const Duration(seconds: 20));
 
-    // 1. folders: the "petrol" folder the backend found earlier.
+    // 1. folders: the "petrol" folder found earlier.
     final folders = await t.findFoldersByCode('000000');
     // ignore: avoid_print
     print('folders for 000000: ${folders.length}');
