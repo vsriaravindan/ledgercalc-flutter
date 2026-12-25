@@ -585,7 +585,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
   Future<void> _showGroupPicker(LedgerSnapshot snap) async {
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
       builder: (ctx) => _GroupSheet(store: s, snap: snap),
     );
   }
@@ -1957,138 +1959,164 @@ class _GroupSheetState extends State<_GroupSheet> {
     // deletable. The reason is shown rather than a dead button, so the rule
     // reads as a decision instead of a bug.
     final canDelete = widget.snap.groups.length > 1;
-    return Container(
-      decoration: BoxDecoration(
-        color: dark ? Palette.canvasLift : Colors.white,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        border: const Border(top: BorderSide(color: Palette.line)),
-      ),
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 18,
-        // Clear the keyboard and the system navigation bar. The sheet draws to
-        // the screen edge, and skipping the bottom safe area cut the New ledger
-        // button in half on a 360x760 phone.
-        bottom: MediaQuery.of(context).viewInsets.bottom +
-            MediaQuery.paddingOf(context).bottom +
-            24,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text('Ledgers', style: Theme.of(context).textTheme.headlineSmall),
-              const Spacer(),
-              IconBtn(
-                icon: Icons.close_rounded,
-                tooltip: 'Close',
-                onTap: () => Navigator.pop(context),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          for (final g in _store.snapshot.groups)
-            // A ListTile paints its background and ink splash on the nearest
-            // Material ancestor, which the sheet's own decorated Container is
-            // not: without this wrapper the row's tap highlight is drawn
-            // underneath the sheet's fill and never seen.
-            Material(
-              type: MaterialType.transparency,
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: CategoryPlate(id: g.id, colorHex: g.colorHex, size: 36),
-                title: Text(
-                  g.name,
-                  style: const TextStyle(fontFamily: 'Inter', fontSize: 14.5),
+    final media = MediaQuery.of(context);
+    // The sheet is capped to most of the phone, the ledger list scrolls inside
+    // that cap, and the New ledger control stays pinned below the list. With
+    // several ledgers the whole Column used to grow past the screen and push
+    // the button (and its box) completely out of sight.
+    final maxHeight = media.size.height * 0.86;
+    final groups = _store.snapshot.groups;
+    final activeId = _store.snapshot.activeGroup?.id;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Container(
+        decoration: BoxDecoration(
+          color: dark ? Palette.canvasLift : Colors.white,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          border: const Border(top: BorderSide(color: Palette.line)),
+        ),
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 18,
+          // Clear the keyboard and the system navigation bar. The sheet draws
+          // to the screen edge, and skipping the bottom safe area cut the New
+          // ledger button in half on a 360x760 phone.
+          bottom: media.viewInsets.bottom + media.padding.bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text('Ledgers', style: Theme.of(context).textTheme.headlineSmall),
+                const Spacer(),
+                IconBtn(
+                  icon: Icons.close_rounded,
+                  tooltip: 'Close',
+                  onTap: () => Navigator.pop(context),
                 ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+              ],
+            ),
+            const SizedBox(height: 10),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (_store.snapshot.activeGroup?.id == g.id)
-                      const Icon(
-                        Icons.check_rounded,
-                        size: 18,
-                        color: Palette.cyan,
-                      ),
-                    IconButton(
-                      icon: const Icon(
-                        Icons.edit_outlined,
-                        size: 19,
-                        color: Palette.cyan,
-                      ),
-                      tooltip: 'Edit name of ${g.name}',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 38,
-                        height: 38,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: () => _renameGroup(g),
-                    ),
-                    if (canDelete)
-                      IconButton(
-                        icon: const Icon(
-                          Icons.delete_outline_rounded,
-                          size: 19,
-                          color: Palette.loss,
+                    for (final g in groups)
+                      // A ListTile paints its background and ink splash on the
+                      // nearest Material ancestor, which the sheet's own
+                      // decorated Container is not: without this wrapper the
+                      // row's tap highlight is drawn underneath the sheet's
+                      // fill and never seen.
+                      Material(
+                        type: MaterialType.transparency,
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading:
+                              CategoryPlate(id: g.id, colorHex: g.colorHex, size: 36),
+                          title: Text(
+                            g.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'Inter',
+                              fontSize: 14.5,
+                            ),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (activeId == g.id)
+                                const Icon(
+                                  Icons.check_rounded,
+                                  size: 18,
+                                  color: Palette.cyan,
+                                ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 19,
+                                  color: Palette.cyan,
+                                ),
+                                tooltip: 'Edit name of ${g.name}',
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 38,
+                                  height: 38,
+                                ),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => _renameGroup(g),
+                              ),
+                              if (canDelete)
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 19,
+                                    color: Palette.loss,
+                                  ),
+                                  tooltip: 'Delete ${g.name}',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 38,
+                                    height: 38,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () => _confirmDeleteGroup(g),
+                                ),
+                            ],
+                          ),
+                          onTap: () async {
+                            await widget.store.selectGroup(g.id);
+                            if (context.mounted) Navigator.pop(context);
+                          },
                         ),
-                        tooltip: 'Delete ${g.name}',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 38,
-                          height: 38,
+                      ),
+                    if (!canDelete)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2, bottom: 6),
+                        child: Text(
+                          'Your only ledger stays. Add another to be able to delete this one.',
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 11.5,
+                            color: Palette.inkFaint,
+                          ),
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: () => _confirmDeleteGroup(g),
                       ),
                   ],
                 ),
-                onTap: () async {
-                  await widget.store.selectGroup(g.id);
-                  if (context.mounted) Navigator.pop(context);
-                },
               ),
             ),
-          if (!canDelete)
-            Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 6),
-              child: Text(
-                'Your only ledger stays. Add another to be able to delete this one.',
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 11.5,
-                  color: Palette.inkFaint,
-                ),
-              ),
-            ),
-          const SizedBox(height: 10),
-          if (_adding)
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _name,
-                    autofocus: true,
-                    decoration: const InputDecoration(hintText: 'Ledger name'),
-                    onSubmitted: (_) => _create(),
+            const SizedBox(height: 10),
+            if (_adding)
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _name,
+                      autofocus: true,
+                      decoration: const InputDecoration(hintText: 'Ledger name'),
+                      onSubmitted: (_) => _create(),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Btn3(label: 'Create', height: 46, onTap: _create),
-              ],
-            )
-          else
-            Btn3(
-              label: 'New ledger',
-              kind: BtnKind.ghost,
-              icon: const Icon(Icons.add_rounded),
-              expand: true,
-              onTap: () => setState(() => _adding = true),
-            ),
-        ],
+                  const SizedBox(width: 8),
+                  Btn3(label: 'Create', height: 46, onTap: _create),
+                ],
+              )
+            else
+              Btn3(
+                label: 'New ledger',
+                kind: BtnKind.ghost,
+                icon: const Icon(Icons.add_rounded),
+                expand: true,
+                onTap: () => setState(() => _adding = true),
+              ),
+          ],
+        ),
       ),
     );
   }

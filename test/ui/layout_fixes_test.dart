@@ -127,6 +127,45 @@ void main() {
         reason: 'New ledger must not be cut off by the nav bar');
   });
 
+  testWidgets('ledger picker keeps New ledger pinned with many ledgers',
+      (tester) async {
+    _phone(tester);
+    final store = await _store(tester);
+    await _real(tester, () async {
+      for (final name in [
+        'visa', 'siva', 'dinesh', 'IDFC CC', 'Amazon pay',
+        'HDFC', 'Ravi', 'Office', 'Home', 'Gifts', 'Travel', 'Last ledger',
+      ]) {
+        await store.createGroup(name);
+      }
+      await store.selectGroup(store.snapshot.groups.first.id);
+    });
+    await tester.pumpWidget(
+      _withNavBar(Scaffold(body: LedgerScreen(store: store, onOpenCalc: () {}))),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Personal').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final newLedger = _buttonRect(tester, 'New ledger');
+    expect(newLedger.bottom, lessThanOrEqualTo(760 - _navBar),
+        reason: 'the New ledger box must stay on screen above the nav bar');
+    expect(newLedger.height, greaterThanOrEqualTo(46),
+        reason: 'the whole button, not just its top edge, must be visible');
+
+    // The list scrolls inside the sheet so the last ledger stays reachable.
+    final lastBefore = tester.getRect(find.text('Last ledger').last).top;
+    await tester.drag(find.text('dinesh').last, const Offset(0, -300));
+    await tester.pump();
+    final lastAfter = tester.getRect(find.text('Last ledger').last).top;
+    expect(lastAfter, lessThan(lastBefore));
+    // New ledger stayed pinned while the list scrolled.
+    expect(_buttonRect(tester, 'New ledger').bottom,
+        lessThanOrEqualTo(760 - _navBar));
+  });
+
   testWidgets('calc commit row is on screen above the dock at 360x760',
       (tester) async {
     _phone(tester);
