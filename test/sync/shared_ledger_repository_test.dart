@@ -28,6 +28,11 @@ class ListSink implements SharedEntrySink {
     return null;
   }
 
+  @override
+  Future<void> removeEntry(String id) async {
+    rows.removeWhere((e) => e.id == id);
+  }
+
   final List<SyncNotice> notices = [];
   final Set<int> seenFolders = {};
 
@@ -203,6 +208,29 @@ void main() {
       expect(net.events.single.eventType, 'added');
     });
 
+    test('pushing the same entry twice, even at once, writes one server row',
+        () async {
+      await Future.wait([repo.pushAdd('g1', e()), repo.pushAdd('g1', e())]);
+      await repo.pushAdd('g1', e());
+      expect(net.entryRows, hasLength(1),
+          reason: 'a double tap on Share must not create a second copy');
+      expect(net.events.where((ev) => ev.eventType == 'added'), hasLength(1));
+    });
+
+    test('a lost entry mapping adopts the existing server row by local_entry_id',
+        () async {
+      await repo.pushAdd('g1', e());
+      expect(net.entryRows, hasLength(1));
+      // A backup keeps the ledger and its share link, but none of the sync
+      // mapping keys. Re-sharing after a restore must find the existing row,
+      // not insert another one with the same local_entry_id.
+      ids.values.removeWhere((k, _) =>
+          k.startsWith('shareentry') || k.startsWith('syncid:'));
+      await repo.pushAdd('g1', e());
+      expect(net.entryRows, hasLength(1));
+      expect(net.entryRows.single.label, 'petrol');
+    });
+
     test('income is pushed with a positive amount', () async {
       await repo.pushAdd('g1', e(id: 'e2', type: EntryType.income, cents: 500000));
       final row = net.entryRows.firstWhere((r) => r.amount > 0);
@@ -319,6 +347,85 @@ void main() {
       expect(sink.rows.single.id, sharedLocalId(1, 31));
       expect(sink.rows.single.note, 'their petrol');
       expect(sink.rows.single.type, EntryType.expense);
+    });
+
+    test('two server copies of one entry pull as one row and clean the old duplicate',
+        () async {
+      // An older build re-shared the ledger and uploaded the same entry twice:
+      // same local_entry_id, same creator, two server row ids.
+      net.entryRows.addAll(const [
+        SharedEntryRow(
+          id: 41,
+          sharedFolderId: 1,
+          localEntryId: 777,
+          amount: -320.0,
+          label: 'dinner',
+          expression: '320',
+          createdBy: 'Ravi',
+          createdAt: '2026-07-14T10:00:00.000000+00:00',
+        ),
+        SharedEntryRow(
+          id: 42,
+          sharedFolderId: 1,
+          localEntryId: 777,
+          amount: -320.0,
+          label: 'dinner',
+          expression: '320',
+          createdBy: 'Ravi',
+          createdAt: '2026-07-14T10:00:00.000000+00:00',
+        ),
+      ]);
+      // This phone already pulled both copies under the old build.
+      await sink.upsertEntry(e(id: sharedLocalId(1, 41), note: 'dinner'));
+      await sink.upsertEntry(e(id: sharedLocalId(1, 42), note: 'dinner'));
+
+      await repo.pullEntries('g1');
+      await repo.pullEntries('g1');
+
+      expect(sink.rows, hasLength(1),
+          reason: 'one real entry must show once, not twice');
+      expect(sink.rows.single.id, sharedLocalId(1, 41));
+    });
+
+    test('a delete on one copy of a duplicated entry wins and is reported', () async {
+      net.entryRows.addAll(const [
+        SharedEntryRow(
+          id: 41,
+          sharedFolderId: 1,
+          localEntryId: 777,
+          amount: -320.0,
+          label: 'dinner',
+          expression: '320',
+          createdBy: 'Ravi',
+          createdAt: '2026-07-14T10:00:00.000000+00:00',
+        ),
+        SharedEntryRow(
+          id: 42,
+          sharedFolderId: 1,
+          localEntryId: 777,
+          amount: -320.0,
+          label: 'dinner',
+          expression: '320',
+          createdBy: 'Ravi',
+          createdAt: '2026-07-14T10:00:00.000000+00:00',
+          updatedAt: '2026-07-14T11:00:00.000000+00:00',
+          deletedAt: '2026-07-14T11:00:00.000000+00:00',
+          deletedBy: 'Ravi',
+        ),
+      ]);
+      // This phone already held the live copy under the stable identity id.
+      await sink.upsertEntry(e(id: sharedLocalId(1, 41), note: 'dinner'));
+
+      await repo.pullEntries('g1');
+
+      expect(sink.rows, hasLength(1));
+      expect(sink.rows.single.deletedAt, isNotNull,
+          reason: 'the tombstone on the newer copy must win');
+      final deleted = sink.notices
+          .where((n) => n.kind == SyncNoticeKind.deleted)
+          .toList();
+      expect(deleted, hasLength(1));
+      expect(deleted.single.entryLocalId, sharedLocalId(1, 41));
     });
 
     test('a second device\'s row does not overwrite the local one it happens to hash to', () async {

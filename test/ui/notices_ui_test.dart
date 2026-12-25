@@ -149,21 +149,38 @@ void main() {
     expect(find.textContaining('Petrol'), findsWidgets);
   });
 
-  testWidgets('opening the list marks everything seen, so the badge clears',
+  testWidgets('opening the list keeps the badge until the alerts are deleted',
       (tester) async {
     final store = await _storeWithNotices(tester);
     await _boot(tester, store);
     expect(store.unseenNoticeCount, 3);
+    expect(store.noticeCount, 3);
 
     await _tapAndSettle(tester, find.bySemanticsLabel('3 changes from the other phone'));
     // The rows keep their "New" dot for this visit, which is why the mark is
     // deferred to the first frame rather than done in initState.
     expect(find.textContaining('New ·'), findsWidgets);
 
-    // Close, and the badge is gone because there is nothing unseen left.
+    // Closing must not make the alert symbol disappear: the alerts are still
+    // there, only read.
     await _tapAndSettle(tester, find.byTooltip('Close'));
     expect(store.unseenNoticeCount, 0);
-    expect(find.bySemanticsLabel('3 changes from the other phone'), findsNothing);
+    expect(store.noticeCount, 3);
+    expect(find.bySemanticsLabel('3 changes from the other phone'), findsOneWidget);
+
+    // The person deletes one alert: two remain.
+    await _tapAndSettle(tester, find.bySemanticsLabel('3 changes from the other phone'));
+    await _tapAndSettle(tester, find.byTooltip('Delete alert').first);
+    expect(store.noticeCount, 2);
+    expect(find.text('Sri deleted −₹1,200.00 — Petrol (2209*3)'), findsNothing);
+
+    // Clear all removes the rest, and only then does the symbol go.
+    await _tapAndSettle(tester, find.text('Clear all'));
+    expect(store.noticeCount, 0);
+    expect(store.notices, isEmpty);
+    await _tapAndSettle(tester, find.byTooltip('Close'));
+    expect(find.bySemanticsLabel('2 changes from the other phone'), findsNothing);
+    expect(find.byIcon(Icons.notifications_active_rounded), findsNothing);
   });
 
   testWidgets('with nothing to read there is no badge at all', (tester) async {

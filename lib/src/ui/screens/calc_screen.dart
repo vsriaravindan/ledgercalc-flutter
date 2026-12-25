@@ -215,12 +215,12 @@ class _CalcScreenState extends State<CalcScreen> {
 
   Widget _keypad() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Metrics.pad, 12, Metrics.pad, 0),
+      padding: const EdgeInsets.fromLTRB(Metrics.pad, 10, Metrics.pad, 0),
       child: Column(
         children: [
           for (final row in _keys)
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 6),
               child: Row(
                 children: [
                   for (final k in row)
@@ -286,6 +286,7 @@ class _CalcScreenState extends State<CalcScreen> {
               label: 'Add as expense',
               kind: BtnKind.ghost,
               height: 46,
+              labelSize: 13,
               icon: const Icon(Icons.north_east_rounded),
               onTap: enabled ? () => _commit(EntryType.expense) : null,
             ),
@@ -295,6 +296,7 @@ class _CalcScreenState extends State<CalcScreen> {
             child: Btn3(
               label: 'Add as income',
               height: 46,
+              labelSize: 13,
               icon: const Icon(Icons.south_west_rounded),
               onTap: enabled ? () => _commit(EntryType.income) : null,
             ),
@@ -509,7 +511,7 @@ class _CalcKeyState extends State<_CalcKey> {
           curve: Curves.easeOut,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
-            height: 60,
+            height: 52,
             decoration: BoxDecoration(
               color: _down ? (dark ? Colors.white.withValues(alpha: 0.14) : const Color(0xFFEDF0F7)) : bg,
               borderRadius: BorderRadius.circular(Metrics.r16),
@@ -566,7 +568,7 @@ class _EqualsKeyState extends State<_EqualsKey> {
           scale: _down ? 0.96 : 1,
           duration: const Duration(milliseconds: 100),
           child: Container(
-            height: 60,
+            height: 52,
             decoration: BoxDecoration(
               gradient: Palette.accentGradient,
               borderRadius: BorderRadius.circular(Metrics.r16),

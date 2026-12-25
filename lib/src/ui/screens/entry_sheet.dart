@@ -201,8 +201,13 @@ class _EntrySheetState extends State<EntrySheet> {
 
   Widget _footer(double inset) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    // The sheet draws to the screen edge, so the system navigation bar is
+    // padding rather than part of the sheet. Without this the footer's button
+    // sat under the nav bar on a 360x760 phone and only its top strip was
+    // tappable.
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
     return Container(
-      padding: EdgeInsets.fromLTRB(20, 12, 20, inset + 16),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, inset + safeBottom + 16),
       decoration: BoxDecoration(
         border: Border(
           top: BorderSide(color: dark ? Palette.line : const Color(0xFFE9ECF3)),

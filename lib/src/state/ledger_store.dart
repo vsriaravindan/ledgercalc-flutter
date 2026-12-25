@@ -808,14 +808,19 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
     final g = _snapshot.activeGroup;
     if (s == null) return const ShareResult.failed('Sharing is not set up on this device.');
     if (g == null) return const ShareResult.failed('Open a group first.');
+    // An entry added a moment ago may still be pushing; let it finish so the
+    // share pass below sees its mapping and cannot upload the same entry a
+    // second time.
+    await flushPendingPushes();
     final result = await s.shareGroup(g, currency: _currencySymbol);
     if (result.ok && result.code != null) {
       await _repo.setGroupShareCode(g.id, result.code);
-      // Everything already in this ledger has to reach the server too. Until
-      // now only entries saved AFTER sharing were pushed, so a person who wrote
-      // a month of expenses and then shared got a folder that looked empty on
-      // the other phone — the exact "sharing does not work" report.
-      for (final e in _snapshot.entries) {
+      // Every live entry in the WHOLE ledger, not only the month or filter on
+      // screen. pushAdd is idempotent, so pressing Share again (or restoring a
+      // backup whose sync mapping is gone) reuses the server row instead of
+      // creating a second copy.
+      final all = await _repo.load(groupId: g.id, allMonths: true);
+      for (final e in all.entries) {
         if (e.deletedAt != null) continue;
         await s.pushAdd(g.id, e);
       }
@@ -832,6 +837,25 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
     final name = (await _repo.setting('display_name', '')).trim();
     if (name.isEmpty) {
       return const JoinResult.failed('Set your name in Settings before joining.');
+    }
+    // Joining the same code again must open the ledger already here, not add a
+    // second copy of it under the picker.
+    final existingGroup = await s.groupIdForCode(code.trim());
+    if (existingGroup != null) {
+      final pulled = await s.pullEntries(existingGroup);
+      _activeGroupId = existingGroup;
+      await refresh();
+      String? existingName;
+      for (final g in _snapshot.groups) {
+        if (g.id == existingGroup) existingName = g.name;
+      }
+      return JoinResult.ok(
+        serverFolderId: await s.folderIdFor(existingGroup),
+        folderName: existingName,
+        alreadyMember: true,
+        pulledEntries: pulled.pulled,
+        existing: true,
+      );
     }
     final g = await _repo.createGroup('Shared');
     final result = await s.joinByCode(code, groupId: g.id);
@@ -950,17 +974,23 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
 
   List<SyncNotice> _notices = const [];
   int _unseenNotices = 0;
+  int _noticeCount = 0;
 
   /// What the other phone did, newest first. Empty on a device with no shared
   /// ledger, which is the normal case.
   List<SyncNotice> get notices => _notices;
 
-  /// Notices the person has not opened yet — the badge on the ledger screen.
+  /// Alerts still kept. This is what the header symbol shows: reading them
+  /// keeps them, and only deleting them lowers the count to zero.
+  int get noticeCount => _noticeCount;
+
+  /// Notices the person has not opened yet — used to mark new rows in the list.
   int get unseenNoticeCount => _unseenNotices;
 
   Future<void> refreshNotices() async {
     _notices = await _repo.notices(limit: 100);
     _unseenNotices = await _repo.unseenNoticeCount();
+    _noticeCount = await _repo.noticeCount();
     _notify();
   }
 
@@ -970,6 +1000,18 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       await _repo.markNoticesSeen(ids);
     }
+    await refreshNotices();
+  }
+
+  /// Deletes one alert, because the person chose to.
+  Future<void> deleteNotice(String id) async {
+    await _repo.deleteNotice(id);
+    await refreshNotices();
+  }
+
+  /// Deletes every alert.
+  Future<void> clearNotices() async {
+    await _repo.clearNotices();
     await refreshNotices();
   }
 

@@ -539,7 +539,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await s.selectGroup(s.activeGroupId);
       }
       _toast(r.ok
-          ? 'Joined ${r.folderName ?? 'the ledger'} — ${r.pulledEntries} entries pulled.'
+          ? (r.existing
+              ? 'Opened ${r.folderName ?? 'the ledger'} — already joined, ${r.pulledEntries} entries pulled.'
+              : 'Joined ${r.folderName ?? 'the ledger'} — ${r.pulledEntries} entries pulled.')
           : (r.error ?? 'Could not join.'));
     } finally {
       if (mounted) setState(() => _busy = false);

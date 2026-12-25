@@ -5,9 +5,9 @@
 // only the reading surface: a badge on the ledger header that opens this list,
 // the list itself, and the two rules that make it honest:
 //
-//  * A notice is marked seen when the list opens, not when it scrolls past, so
-//    the badge clears once and a person who backs out immediately does not leave
-//    eleven unseen rows behind them.
+//  * Opening the list marks rows as read for their "New" highlight, but the
+//    header alert symbol counts every notice still kept. It disappears only
+//    when the person deletes the alerts, one by one or with Clear all.
 //  * A row is never a snackbar. A snackbar disappears in four seconds; a change
 //    on the other phone has to still be there the next morning.
 //
@@ -112,6 +112,11 @@ class _NoticesSheetState extends State<_NoticesSheet> {
                       ],
                     ),
                   ),
+                  if (notices.isNotEmpty)
+                    TextButton(
+                      onPressed: () => s.clearNotices(),
+                      child: const Text('Clear all'),
+                    ),
                   IconBtn(
                     icon: Icons.close_rounded,
                     tooltip: 'Close',
@@ -184,7 +189,7 @@ class _NoticesSheetState extends State<_NoticesSheet> {
             const SizedBox(height: 5),
             Text(
               'Deletes, edits and restores from a shared phone show up here, '
-              'and stay until you have read them.',
+              'and stay until you delete them.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -279,6 +284,18 @@ class _NoticesSheetState extends State<_NoticesSheet> {
                 ],
               ],
             ),
+          ),
+          IconButton(
+            icon: const Icon(
+              Icons.delete_outline_rounded,
+              size: 18,
+              color: Palette.loss,
+            ),
+            tooltip: 'Delete alert',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            padding: EdgeInsets.zero,
+            onPressed: () => s.deleteNotice(n.id),
           ),
         ],
       ),

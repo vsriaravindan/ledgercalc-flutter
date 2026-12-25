@@ -242,6 +242,94 @@ void main() {
     await owner.close();
   });
 
+  test('sharing again never uploads the same entries a second time', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+
+    await owner.store.addEntry(
+        type: EntryType.expense, amountCents: 16000, note: 'petrol');
+    await owner.store.addEntry(
+        type: EntryType.expense, amountCents: 4000, note: 'tea');
+
+    final first = await owner.store.shareActiveGroup();
+    expect(first.ok, isTrue, reason: first.error ?? '');
+    await owner.store.renameGroup(owner.store.activeGroupId!, 'Home');
+    final second = await owner.store.shareActiveGroup();
+    expect(second.ok, isTrue, reason: second.error ?? '');
+    await owner.store.flushPendingPushes();
+
+    expect(server.entryRows, hasLength(2),
+        reason: 'one server row per real entry, however often Share is pressed');
+
+    final mate = Phone('visga', server);
+    await mate.boot();
+    final join = await mate.store.joinByCode(second.code!);
+    expect(join.ok, isTrue, reason: join.error ?? '');
+    expect(join.pulledEntries, 2);
+    expect(
+      mate.store.snapshot.entries.where((e) => e.deletedAt == null),
+      hasLength(2),
+      reason: 'the joining phone sees each entry once',
+    );
+
+    await owner.close();
+    await mate.close();
+  });
+
+  test('an entry added right before sharing is uploaded exactly once', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue);
+
+    // addEntry starts its push in the background; Share runs before it lands.
+    await owner.store.addEntry(
+        type: EntryType.expense, amountCents: 2500, note: 'chai');
+    final again = await owner.store.shareActiveGroup();
+    expect(again.ok, isTrue);
+    await owner.store.flushPendingPushes();
+
+    expect(server.entryRows, hasLength(1));
+    expect(server.entryRows.single.label, 'chai');
+
+    await owner.close();
+  });
+
+  test('joining the same code again opens the ledger already here', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    final mate = Phone('visga', server);
+    await owner.boot();
+    await mate.boot();
+
+    await owner.store.addEntry(
+        type: EntryType.expense, amountCents: 16000, note: 'petrol');
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue);
+
+    final first = await mate.store.joinByCode(share.code!);
+    expect(first.ok, isTrue);
+    final groupsAfterFirst = mate.store.snapshot.groups.length;
+    final groupId = mate.store.activeGroupId;
+
+    final second = await mate.store.joinByCode(share.code!);
+    expect(second.ok, isTrue);
+    expect(second.existing, isTrue);
+    expect(mate.store.snapshot.groups.length, groupsAfterFirst,
+        reason: 'join must not add a duplicate ledger for the same code');
+    expect(mate.store.activeGroupId, groupId);
+    expect(
+      mate.store.snapshot.entries.where((e) => e.deletedAt == null),
+      hasLength(1),
+      reason: 'and the entries are not doubled',
+    );
+
+    await owner.close();
+    await mate.close();
+  });
+
   test('a dead network never blocks saving an entry', () async {
     final server = FakeTransport();
     final owner = Phone('sri', server);

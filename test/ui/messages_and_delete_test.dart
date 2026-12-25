@@ -368,6 +368,37 @@ void main() {
     });
   });
 
+  // ------------------------------------------------- B2 rename a ledger
+
+  group('edit a ledger name', () {
+    testWidgets('the pencil is visible on every row and renames in place',
+        (tester) async {
+      final store = await _freshStore(tester, tag: 'rename');
+      await real(tester, () async {
+        await store.createGroup('Trip');
+        store.selectGroup(store.snapshot.groups.first.id);
+      });
+      await _boot(tester, store);
+
+      await _openPicker(tester);
+      // Both ledgers carry an edit control, including the last ledger that has
+      // no delete button.
+      expect(find.byTooltip('Edit name of Trip'), findsOneWidget);
+      expect(find.byTooltip('Edit name of Personal'), findsOneWidget);
+
+      await _tapAndSettle(tester, find.byTooltip('Edit name of Trip'));
+      expect(find.text('Rename ledger'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Goa trip');
+      await tester.pump();
+      await _tapAndSettle(tester, find.widgetWithText(TextButton, 'Save'));
+
+      expect(store.snapshot.groups.any((g) => g.name == 'Goa trip'), isTrue);
+      expect(store.snapshot.groups.any((g) => g.name == 'Trip'), isFalse);
+      // The open picker shows the new name straight away.
+      expect(find.text('Goa trip'), findsOneWidget);
+    });
+  });
+
   // -------------------------------------------------------- B delete ledger
 
   group('delete a ledger', () {

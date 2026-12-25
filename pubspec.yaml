@@ -1,7 +1,7 @@
 name: ledgercalc
 description: "LedgerCalc — a dark, fast, offline ledger with a calculator inside."
 publish_to: 'none'
-version: 7.5.0+45
+version: 7.5.2+47
 
 environment:
   sdk: ^3.14.2

@@ -99,6 +99,11 @@ abstract class SharedEntrySink {
   /// the ledger arriving — so it must not produce a wall of notices.
   Future<bool> hasSeenFolder(int folderId) async => true;
   Future<void> markFolderSeen(int folderId) async {}
+
+  /// Removes a row outright. Only used to clean up a duplicate local copy of a
+  /// server row left behind by an older build. Sinks that cannot remove simply
+  /// keep it.
+  Future<void> removeEntry(String id) async {}
 }
 
 /// [SharedEntrySink] over the real local ledger.
@@ -122,6 +127,9 @@ class LedgerRepositorySink implements SharedEntrySink {
   @override
   Future<void> markFolderSeen(int folderId) =>
       _repo.setSettingQuiet('syncseen:$folderId', '1');
+
+  @override
+  Future<void> removeEntry(String id) => _repo.removeEntry(id);
 }
 
 /// Result of sharing a folder. [code] is what the other person types.
@@ -146,6 +154,10 @@ class JoinResult {
   final String? folderName;
   final String? ownerName;
   final bool alreadyMember;
+
+  /// True when this device already had the ledger for this code, so no new
+  /// ledger was added to the picker.
+  final bool existing;
   final int pulledEntries;
   final String? error;
   const JoinResult.ok({
@@ -153,6 +165,7 @@ class JoinResult {
     required this.folderName,
     this.ownerName,
     this.alreadyMember = false,
+    this.existing = false,
     this.pulledEntries = 0,
   })  : ok = true,
         error = null;
@@ -162,6 +175,7 @@ class JoinResult {
         folderName = null,
         ownerName = null,
         alreadyMember = false,
+        existing = false,
         pulledEntries = 0;
 }
 
@@ -367,6 +381,18 @@ class SharedLedgerRepository {
   /// The code to re-show for a group that is already shared.
   Future<String?> shareCodeFor(String groupId) => _ids.read('sharecode:$groupId');
 
+  /// The local group already attached to a share code, when this device joined
+  /// or shared it before. Lets Join reopen the existing ledger instead of
+  /// adding a second copy under the picker.
+  Future<String?> groupIdForCode(String code) async {
+    final clean = code.trim();
+    if (clean.isEmpty) return null;
+    for (final groupId in await _ids.groupIds()) {
+      if (await _ids.read('sharecode:$groupId') == clean) return groupId;
+    }
+    return null;
+  }
+
   Future<List<SharedMemberRow>> membersFor(String groupId) async {
     final id = await folderIdFor(groupId);
     if (id == null) return const [];
@@ -391,14 +417,64 @@ class SharedLedgerRepository {
 
   // ------------------------------------------------------------- entries
 
+  /// One push per entry at a time. An entry added and shared in the same breath
+  /// used to start two pushes that both saw "no server row yet" and both
+  /// inserted, leaving the other phone with a double entry.
+  final Map<String, Future<SyncOutcome>> _pushAddsInFlight = {};
+
   /// Push one local entry. Best-effort: a failure is reported, never thrown, so
   /// the local write that already happened stays the truth on this device.
-  Future<SyncOutcome> pushAdd(String groupId, LedgerEntry entry) async {
+  ///
+  /// Idempotent: a row already mapped to this entry, or already on the server
+  /// with this entry's stable `local_entry_id` (after a backup restore dropped
+  /// the mapping), is adopted instead of inserted again.
+  Future<SyncOutcome> pushAdd(String groupId, LedgerEntry entry) {
+    final key = '$groupId\u0000${entry.id}';
+    final running = _pushAddsInFlight[key];
+    if (running != null) return running;
+    final f = _pushAddOnce(groupId, entry);
+    _pushAddsInFlight[key] = f;
+    f.then<void>(
+      (_) {
+        if (identical(_pushAddsInFlight[key], f)) _pushAddsInFlight.remove(key);
+      },
+      onError: (Object _) {
+        if (identical(_pushAddsInFlight[key], f)) _pushAddsInFlight.remove(key);
+      },
+    );
+    return f;
+  }
+
+  Future<SyncOutcome> _pushAddOnce(String groupId, LedgerEntry entry) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const SyncOutcome.succeeded();
     try {
+      // Already uploaded (or already pulled from the server): the stored
+      // mapping is the truth. Pressing Share again, or refreshing the code,
+      // must never upload the same entry a second time.
+      final mapped = await _serverEntryIdFor(entry.id);
+      if (mapped != null) {
+        final rev = await _ids.read(_revKey(folderId, mapped));
+        if (rev == null || rev.isEmpty) {
+          await _ids.write(_revKey(folderId, mapped), entry.id);
+        }
+        return const SyncOutcome.succeeded();
+      }
+
       final name = await displayName;
       final localId = await localEntryIdFor(entry.id);
+
+      // A backup carries the ledger and its share link but not the per-entry
+      // server row ids, so after a restore the mapping is missing even though
+      // the row is already on the server. Find it by the stable local_entry_id
+      // and adopt it rather than creating a duplicate.
+      final adopted = await _findServerRowByLocalId(entry.id, folderId, localId);
+      if (adopted != null) {
+        await _ids.write('shareentry:${entry.id}', adopted.id.toString());
+        await _ids.write(_revKey(folderId, adopted.id), entry.id);
+        return const SyncOutcome.succeeded();
+      }
+
       final row = toSharedRow(
         entry: entry,
         sharedFolderId: folderId,
@@ -434,6 +510,30 @@ class SharedLedgerRepository {
     } catch (_) {
       return const SyncOutcome.failed('Saved on this device. Sharing will retry later.');
     }
+  }
+
+  /// An existing live or tombstoned server row belonging to this local entry,
+  /// found by its stable `local_entry_id`. Rows claimed by a different local
+  /// entry through the reverse index are ignored, so a hash collision cannot
+  /// steal someone else's row.
+  Future<SharedEntryRow?> _findServerRowByLocalId(
+    String entryId,
+    int folderId,
+    int localId,
+  ) async {
+    final rows = await _transport.entries(folderId, includeDeleted: true);
+    SharedEntryRow? best;
+    for (final r in rows) {
+      if (r.localEntryId != localId) continue;
+      final ours = await _ids.read(_revKey(folderId, r.id));
+      if (ours != null && ours.isNotEmpty && ours != entryId) continue;
+      if (best == null ||
+          _rowActivityMs(r) > _rowActivityMs(best) ||
+          (_rowActivityMs(r) == _rowActivityMs(best) && r.id < best.id)) {
+        best = r;
+      }
+    }
+    return best;
   }
 
   /// Push an edit to a row this device created.
@@ -536,33 +636,101 @@ class SharedLedgerRepository {
     if (folderId == null) return const PullResult(pulled: 0);
     try {
       final rows = await _transport.entries(folderId, includeDeleted: true);
+      // An older build could upload the same entry twice (re-share, or a lost
+      // mapping after backup restore). Those rows share local_entry_id and the
+      // same creator. Treat them as ONE logical entry:
+      //  * the identity row (one already mapped on this device, else the lowest
+      //    server id) decides the local id, so it never flips between pulls;
+      //  * the most recently acted-on row supplies the content and the server id
+      //    used for later edits/deletes, so an edit or tombstone on either copy
+      //    wins;
+      //  * the other copies are not applied and their old local copies are
+      //    removed below.
+      // Rows from a different creator (including a hash collision) are never
+      // grouped.
+      final groupedRows = <String, List<SharedEntryRow>>{};
+      for (final row in rows) {
+        final key = _duplicateKeyFor(row);
+        if (key == null) continue;
+        groupedRows.putIfAbsent(key, () => []).add(row);
+      }
+      final logicalRows =
+          <({SharedEntryRow row, SharedEntryRow identity, List<SharedEntryRow> extras})>[];
+      final seenGroups = <String>{};
+      for (final row in rows) {
+        final key = _duplicateKeyFor(row);
+        if (key == null) {
+          logicalRows.add((row: row, identity: row, extras: const []));
+          continue;
+        }
+        if (!seenGroups.add(key)) continue;
+        final group = groupedRows[key]!;
+        if (group.length == 1) {
+          logicalRows.add((row: row, identity: row, extras: const []));
+          continue;
+        }
+        var latest = group.first;
+        for (final r in group.skip(1)) {
+          if (_rowActivityMs(r) > _rowActivityMs(latest) ||
+              (_rowActivityMs(r) == _rowActivityMs(latest) && r.id < latest.id)) {
+            latest = r;
+          }
+        }
+        SharedEntryRow? mapped;
+        for (final r in group) {
+          final rev = await _ids.read(_revKey(folderId, r.id));
+          if (rev != null && rev.isNotEmpty) {
+            if (mapped == null || r.id < mapped.id) mapped = r;
+          }
+        }
+        var identity = mapped ?? group.first;
+        for (final r in group) {
+          if (r.id < identity.id && mapped == null) identity = r;
+        }
+        final extras = <SharedEntryRow>[
+          for (final r in group)
+            if (r.id != identity.id) r,
+        ];
+        logicalRows.add((row: latest, identity: identity, extras: extras));
+      }
       // The first pull of a folder is the ledger arriving, not a change: a join
       // must not open onto fifty "Ravi added…" notices. Only pulls after that
       // first one can carry news.
       final firstEver = !await _sink.hasSeenFolder(folderId);
       final me = (await displayName).trim();
       var written = 0;
-      for (final row in rows) {
-        final resolved = await _localIdForServerRow(row);
+      for (final item in logicalRows) {
+        final row = item.row;
+        final resolved = await _localIdForServerRow(item.identity);
         // A resolved id is only usable when the local row it names belongs to
         // THIS ledger. Pulling folder B into group Y must never rewrite a row
         // that group X holds, even if an id somehow crossed over.
-        final claimed = resolved == null ? null : await _sink.entryById(resolved);
-        var localId = claimed != null && claimed.groupId != groupId ? null : resolved;
+        String? localId;
+        LedgerEntry? existing;
+        if (resolved != null) {
+          final claimed = await _sink.entryById(resolved);
+          if (claimed == null || claimed.groupId == groupId) {
+            localId = resolved;
+            existing = claimed;
+          }
+        }
 
-        // The derived id (folder + server row) can already be taken by a row in
-        // another ledger — left there by an older build, or because two ledgers
-        // were restored from one backup. Adopting it would silently move that
-        // row into this ledger, so the row is given an id scoped to its own
+        // The derived id (folder + identity row) can already be taken by a row
+        // in another ledger — left there by an older build, or because two
+        // ledgers were restored from one backup. Adopting it would silently move
+        // that row into this ledger, so the row is given an id scoped to its own
         // ledger instead. Repeated pulls derive the same scoped id, so this
-        // still cannot duplicate.
-        var existing = localId == null ? null : claimed;
+        // still cannot duplicate. A copy already in this group is the same
+        // entry and is updated in place.
         if (localId == null) {
-          final derived = sharedLocalId(row.sharedFolderId, row.id);
+          final derived = sharedLocalId(row.sharedFolderId, item.identity.id);
           final occupant = await _sink.entryById(derived);
           if (occupant != null && occupant.groupId != groupId) {
             localId = '$derived@$groupId';
             existing = await _sink.entryById(localId);
+          } else {
+            localId = derived;
+            existing = occupant;
           }
         }
         final incoming = fromSharedRow(row, groupId: groupId, localId: localId);
@@ -573,6 +741,12 @@ class SharedLedgerRepository {
         // was only ever written by pushAdd.
         await _ids.write('shareentry:${incoming.id}', row.id.toString());
         await _ids.write(_revKey(row.sharedFolderId, row.id), incoming.id);
+        if (item.identity.id != row.id) {
+          await _ids.write(
+            _revKey(row.sharedFolderId, item.identity.id),
+            incoming.id,
+          );
+        }
 
         // An edit that has not reached the server yet wins over the server's
         // older copy, or the pull would undo the person's own change in front of
@@ -613,6 +787,24 @@ class SharedLedgerRepository {
         if (!dirty) await _ids.write(_dirtyKey(incoming.id), '');
         written++;
       }
+      // Remove local copies of duplicate server rows this device pulled
+      // before the fix, so an already-doubled ledger heals on the next pull.
+      // Only the extra server-row-derived ids are touched; the identity copy
+      // and any local uuid are never removed.
+      for (final item in logicalRows) {
+        for (final dup in item.extras) {
+          final derived = sharedLocalId(dup.sharedFolderId, dup.id);
+          final copy = await _sink.entryById(derived);
+          if (copy != null && copy.groupId == groupId) {
+            await _sink.removeEntry(derived);
+          }
+          final scoped = '$derived@$groupId';
+          final scopedCopy = await _sink.entryById(scoped);
+          if (scopedCopy != null && scopedCopy.groupId == groupId) {
+            await _sink.removeEntry(scoped);
+          }
+        }
+      }
       // Only now is the folder known to this device, so the NEXT pull is the
       // first one that can carry news.
       if (firstEver) await _sink.markFolderSeen(folderId);
@@ -625,6 +817,30 @@ class SharedLedgerRepository {
   }
 
   // ------------------------------------------------------------- helpers
+
+  /// Two server rows are copies of the same entry when they carry the same
+  /// stable `local_entry_id` and were created by the same member. Rows without
+  /// an id, or from different creators (including a hash collision), are never
+  /// grouped.
+  static String? _duplicateKeyFor(SharedEntryRow row) {
+    final lid = row.localEntryId;
+    if (lid == null) return null;
+    return '$lid\u0000${row.createdBy.trim().toLowerCase()}';
+  }
+
+  /// When this row was last acted on, for picking the surviving copy of a
+  /// duplicate. A tombstone or edit is newer than the original insert.
+  static int _rowActivityMs(SharedEntryRow row) {
+    var latest = 0;
+    for (final ms in [
+      msFromIso(row.createdAt),
+      msFromIso(row.updatedAt),
+      msFromIso(row.deletedAt),
+    ]) {
+      if (ms != null && ms > latest) latest = ms;
+    }
+    return latest;
+  }
 
   /// The stable integer the server stores in `local_entry_id`, derived once
   /// from the entry's uuid and then persisted. Two calls always agree, and a

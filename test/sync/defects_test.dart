@@ -29,6 +29,11 @@ class MapSink implements SharedEntrySink {
   @override
   Future<LedgerEntry?> entryById(String id) async => rows[id];
 
+  @override
+  Future<void> removeEntry(String id) async {
+    rows.remove(id);
+  }
+
   /// What this sink was told about the other phone, in order.
   final List<SyncNotice> notices = [];
 

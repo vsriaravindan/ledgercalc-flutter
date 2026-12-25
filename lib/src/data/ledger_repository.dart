@@ -335,6 +335,14 @@ class LedgerRepository {
     return rows.isEmpty ? null : _toEntry(rows.first);
   }
 
+  /// Removes one row outright. Used only to clean up a duplicate local copy
+  /// left behind by an older build; normal deletes are soft tombstones so undo
+  /// and sync still work.
+  Future<void> removeEntry(String id) async {
+    await _db.delete('ledger_entry', where: 'id = ?', whereArgs: [id]);
+    _changed();
+  }
+
   Future<void> softDelete(String id) async {
     await _db.update(
       'ledger_entry',
@@ -596,6 +604,35 @@ class LedgerRepository {
       groupId == null ? null : [groupId],
     ));
     return n ?? 0;
+  }
+
+  /// Every alert still kept, read or not. The header badge is driven by this
+  /// count so reading an alert does not make its symbol vanish; only deleting
+  /// it does.
+  Future<int> noticeCount({String? groupId}) async {
+    final n = Sqflite.firstIntValue(await _db.rawQuery(
+      groupId == null
+          ? 'SELECT COUNT(*) FROM sync_notice'
+          : 'SELECT COUNT(*) FROM sync_notice WHERE group_id = ?',
+      groupId == null ? null : [groupId],
+    ));
+    return n ?? 0;
+  }
+
+  /// Deletes one alert the person chose to dismiss.
+  Future<void> deleteNotice(String id) async {
+    await _db.delete('sync_notice', where: 'id = ?', whereArgs: [id]);
+    _changed();
+  }
+
+  /// Deletes every alert, or just the alerts of one ledger.
+  Future<void> clearNotices({String? groupId}) async {
+    await _db.delete(
+      'sync_notice',
+      where: groupId == null ? null : 'group_id = ?',
+      whereArgs: groupId == null ? null : [groupId],
+    );
+    _changed();
   }
 
   Future<void> markNoticesSeen(List<String> ids) async {

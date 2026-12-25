@@ -17,6 +17,7 @@ class Btn3 extends StatefulWidget {
     this.height = 48,
     this.busy = false,
     this.semanticLabel,
+    this.labelSize = 14,
   });
 
   final String label;
@@ -27,6 +28,10 @@ class Btn3 extends StatefulWidget {
   final double height;
   final bool busy;
   final String? semanticLabel;
+
+  /// Visible label size. Accessibility text is [semanticLabel] or [label] and
+  /// is unaffected, so a narrow button can fit the whole visual word.
+  final double labelSize;
 
   @override
   State<Btn3> createState() => _Btn3State();
@@ -91,7 +96,7 @@ class _Btn3State extends State<Btn3> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontFamily: 'Inter',
-                fontSize: 14,
+                fontSize: widget.labelSize,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.1,
                 color: fg,

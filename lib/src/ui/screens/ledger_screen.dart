@@ -487,15 +487,16 @@ class _LedgerScreenState extends State<LedgerScreen> {
                 ),
               ),
               const Spacer(),
-              // The badge only exists when there is something to read: an empty
-              // bell on every launch is noise a person learns to ignore, and
-              // then the one time it matters they ignore it too.
-              if (s.unseenNoticeCount > 0)
+              // The alert symbol stays for as long as an alert exists. Reading
+              // the list used to clear it, which made a real change on the
+              // other phone vanish from the header on the next look. It now
+              // goes away only when the person deletes the alerts.
+              if (s.noticeCount > 0)
                 _NoticeBadge(
-                  count: s.unseenNoticeCount,
+                  count: s.noticeCount,
                   onTap: () => showNoticesSheet(context, s),
                 ),
-              if (s.unseenNoticeCount > 0) const SizedBox(width: 6),
+              if (s.noticeCount > 0) const SizedBox(width: 6),
               IconBtn(
                 icon: Icons.ios_share_rounded,
                 tooltip: 'Export this ledger',
@@ -1835,6 +1836,45 @@ class _GroupSheetState extends State<_GroupSheet> {
 
   LedgerStore get _store => widget.store;
 
+  /// Renames a ledger from inside the picker. The pencil sits on every row so
+  /// the option is visible instead of hidden behind a long-press.
+  Future<void> _renameGroup(LedgerGroup g) async {
+    var draft = g.name;
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(context).brightness == Brightness.dark
+            ? Palette.canvasLift
+            : Colors.white,
+        title: const Text('Rename ledger'),
+        content: TextFormField(
+          initialValue: g.name,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(hintText: 'Ledger name'),
+          onChanged: (v) => draft = v,
+          onFieldSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, draft.trim()),
+            child: const Text(
+              'Save',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null || chosen.isEmpty || !mounted) return;
+    await _store.renameGroup(g.id, chosen);
+    if (mounted) setState(() {});
+  }
+
   /// Asks, then deletes the ledger the person named.
   ///
   /// The count is read from the ledger itself, not from the snapshot the sheet
@@ -1927,7 +1967,12 @@ class _GroupSheetState extends State<_GroupSheet> {
         left: 20,
         right: 20,
         top: 18,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+        // Clear the keyboard and the system navigation bar. The sheet draws to
+        // the screen edge, and skipping the bottom safe area cut the New ledger
+        // button in half on a 360x760 phone.
+        bottom: MediaQuery.of(context).viewInsets.bottom +
+            MediaQuery.paddingOf(context).bottom +
+            24,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1945,7 +1990,7 @@ class _GroupSheetState extends State<_GroupSheet> {
             ],
           ),
           const SizedBox(height: 14),
-          for (final g in widget.snap.groups)
+          for (final g in _store.snapshot.groups)
             // A ListTile paints its background and ink splash on the nearest
             // Material ancestor, which the sheet's own decorated Container is
             // not: without this wrapper the row's tap highlight is drawn
@@ -1962,12 +2007,27 @@ class _GroupSheetState extends State<_GroupSheet> {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (widget.snap.activeGroup?.id == g.id)
+                    if (_store.snapshot.activeGroup?.id == g.id)
                       const Icon(
                         Icons.check_rounded,
                         size: 18,
                         color: Palette.cyan,
                       ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.edit_outlined,
+                        size: 19,
+                        color: Palette.cyan,
+                      ),
+                      tooltip: 'Edit name of ${g.name}',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 38,
+                        height: 38,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: () => _renameGroup(g),
+                    ),
                     if (canDelete)
                       IconButton(
                         icon: const Icon(
@@ -1976,6 +2036,12 @@ class _GroupSheetState extends State<_GroupSheet> {
                           color: Palette.loss,
                         ),
                         tooltip: 'Delete ${g.name}',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 38,
+                          height: 38,
+                        ),
+                        padding: EdgeInsets.zero,
                         onPressed: () => _confirmDeleteGroup(g),
                       ),
                   ],

@@ -1,4 +1,4 @@
-# LedgerCalc 7.5.0
+# LedgerCalc 7.5.2
 
 An offline ledger with a calculator at its centre, for Android. Entries are
 typed — money in or money out — and the calculator writes straight into the
@@ -86,7 +86,9 @@ arrive without pressing anything. Nothing polls in the background — the timer
 stops when the app leaves the screen and starts again when you come back.
 
 **Nothing the other phone does is silent.** A change made there is recorded on
-this phone as a notice, shown from the count badge on the ledger header:
+this phone as a notice, shown from the alert symbol in the ledger header. Opening
+the list marks the rows read but keeps the symbol; an alert disappears only when
+you delete it (one at a time) or press **Clear all**. The list reads:
 
 ```
 Sri deleted −₹1,200.00 — Petrol (2209*3)
@@ -153,7 +155,7 @@ flutter run -d <device-id>  # a phone, if one is attached
 
 ```bash
 flutter analyze     # -> No issues found!
-flutter test        # -> 285 tests, all passing
+flutter test        # -> 407 tests, all passing
 TZ=Asia/Kolkata flutter test   # same results, no failures
 ```
 
@@ -264,6 +266,16 @@ Sharing uses the existing Supabase schema (`shared_folders`, `shared_members`,
 - **Pulling is explicit.** Settings → Sharing → **Pull new entries now** brings
   in what the other phone added. It is a button rather than a background
   service so the app never wakes up to a network call it did not ask for.
+
+### Duplicate entries — fixed in 7.5.1
+
+Sharing is now idempotent. Pressing **Share this ledger** again, renaming
+yourself and re-sharing, adding an entry at the same moment as sharing, or
+restoring a backup (which drops the per-entry server ids) adopts the existing
+server row instead of uploading the entry again. Joining the same code twice
+reopens the ledger already on the phone instead of adding a second copy. A pull
+also collapses duplicate server rows left by earlier builds (same stable
+`local_entry_id` and creator) into one row and removes the extra local copy.
 
 ### Owner duplicates — fixed in 7.3.0
 

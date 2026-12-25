@@ -28,6 +28,9 @@ class _NoopSink implements SharedEntrySink {
 
   @override
   Future<void> markFolderSeen(int folderId) async {}
+
+  @override
+  Future<void> removeEntry(String id) async {}
 }
 
 void main() {
