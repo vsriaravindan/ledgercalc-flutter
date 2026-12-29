@@ -236,6 +236,66 @@ void main() {
       );
     });
 
+    test('a new weekly entry does not duplicate itself for its own week',
+        () async {
+      final anchor = DateTime(2026, 12, 29, 12);
+      await repo.addEntry(
+        groupId: groupId,
+        type: EntryType.expense,
+        amountCents: 100,
+        categoryId: 'food',
+        occurredAt: anchor.millisecondsSinceEpoch,
+        recurrence: Recurrence.weekly,
+      );
+
+      // Reopening the app tomorrow must not post a second copy of the entry
+      // that started the series.
+      final sameWeek = await repo.postDueRecurring(
+          now: anchor.add(const Duration(days: 1)).millisecondsSinceEpoch);
+      expect(sameWeek, isEmpty);
+
+      // The next week does post, once.
+      final nextWeek = await repo.postDueRecurring(
+          now: anchor.add(const Duration(days: 8)).millisecondsSinceEpoch);
+      expect(nextWeek, hasLength(1));
+      expect(
+        DateTime.fromMillisecondsSinceEpoch(nextWeek.single.occurredAt).day,
+        5,
+        reason: 'the next occurrence is seven days after the anchor',
+      );
+      final again = await repo.postDueRecurring(
+          now: anchor.add(const Duration(days: 9)).millisecondsSinceEpoch);
+      expect(again, isEmpty);
+    });
+
+    test('switching an existing entry to Every week keeps its own week once',
+        () async {
+      final anchor = DateTime(2026, 12, 29, 12);
+      final e = await repo.addEntry(
+        groupId: groupId,
+        type: EntryType.expense,
+        amountCents: 100,
+        categoryId: 'food',
+        occurredAt: anchor.millisecondsSinceEpoch,
+      );
+      await repo.updateEntry(e.copyWith(recurrence: Recurrence.weekly));
+
+      final sameWeek = await repo.postDueRecurring(
+          now: anchor.add(const Duration(days: 1)).millisecondsSinceEpoch);
+      expect(sameWeek, isEmpty,
+          reason: 'the edited entry itself is the occurrence for this week');
+
+      final nextWeek = await repo.postDueRecurring(
+          now: anchor.add(const Duration(days: 7)).millisecondsSinceEpoch);
+      expect(nextWeek, hasLength(1));
+
+      // Editing the old template later must not repost that same week.
+      await repo.updateEntry(e.copyWith(recurrence: Recurrence.weekly, note: 'edited'));
+      final afterEdit = await repo.postDueRecurring(
+          now: anchor.add(const Duration(days: 8)).millisecondsSinceEpoch);
+      expect(afterEdit, isEmpty);
+    });
+
     test('the posted copy is a normal entry with no recurrence', () async {
       await add(EntryType.expense, 700,
           when: at(1), note: 'net', recurrence: Recurrence.monthly);

@@ -466,6 +466,15 @@ class LedgerRepository {
       final stamp = _stamp(period);
       if (last.compareTo(stamp) >= 0) continue;
 
+      // The template's own row is the occurrence for its anchor period: the
+      // week/month/year it sits in already has the entry. Record that period
+      // as covered and skip posting a copy of the entry that started the
+      // series; only later periods post.
+      if (stamp == _stamp(anchor)) {
+        await setSetting(key, stamp);
+        continue;
+      }
+
       // The copy lands on the period's date, keeping the original time of day.
       final due = DateTime(period.year, period.month, period.day,
           anchor.hour, anchor.minute, anchor.second);
