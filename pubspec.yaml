@@ -1,7 +1,7 @@
 name: ledgercalc
 description: "LedgerCalc — a dark, fast, offline ledger with a calculator inside."
 publish_to: 'none'
-version: 7.5.3+48
+version: 7.5.4+49
 
 environment:
   sdk: ^3.14.2
@@ -26,6 +26,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo_mark.png
   fonts:
     - family: JetBrainsMono
       fonts:

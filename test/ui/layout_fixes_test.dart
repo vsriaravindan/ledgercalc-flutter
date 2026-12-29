@@ -166,6 +166,46 @@ void main() {
         lessThanOrEqualTo(760 - _navBar));
   });
 
+  testWidgets('add entry pill floats above the dock, not in the header',
+      (tester) async {
+    _phone(tester);
+    final store = await _store(tester);
+    await tester.pumpWidget(
+      _withNavBar(AppShell(store: store, onThemeChanged: (_) {})),
+    );
+    await tester.pump();
+    await _real(tester, () => Future<void>.delayed(const Duration(milliseconds: 120)));
+
+    // Exactly one add action, and it lives at the bottom.
+    final add = find.text('Add entry');
+    expect(add, findsOneWidget);
+    final pill = tester.getRect(
+      find.ancestor(of: add, matching: find.byType(AnimatedScale)),
+    );
+    final dock = tester.getRect(
+      find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == 'Ledger',
+      ),
+    );
+
+    expect(pill.top, greaterThan(760 * 0.70),
+        reason: 'the add pill belongs near the bottom of the screen');
+    expect(pill.bottom, lessThanOrEqualTo(dock.top - 8),
+        reason: 'the pill must clear the dock, got ${pill.bottom} vs dock ${dock.top}');
+    expect((pill.center.dx - 180).abs(), lessThan(1),
+        reason: 'the pill is centred on the phone');
+    expect(pill.left, greaterThanOrEqualTo(16));
+    expect(pill.right, lessThanOrEqualTo(360 - 16));
+    expect(pill.height, greaterThanOrEqualTo(48),
+        reason: 'a thumb-sized target, not a small chip');
+
+    // And it actually opens the entry sheet.
+    await tester.tap(add);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Add expense'), findsOneWidget);
+  });
+
   testWidgets('calc commit row is on screen above the dock at 360x760',
       (tester) async {
     _phone(tester);

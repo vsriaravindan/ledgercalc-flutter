@@ -156,7 +156,7 @@ void main() {
     await tester.pump();
     await real(tester, () => Future<void>.delayed(const Duration(milliseconds: 250)));
 
-    // The ledger screen with the new button in its header.
+    // The ledger screen with the add-from-messages button in its header.
     await _shot(tester, '09-ledger-with-button');
 
     await _tapAndSettle(tester, find.byTooltip('Add from messages'));

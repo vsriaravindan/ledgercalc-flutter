@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../data/export/export_storage.dart';
@@ -320,10 +321,24 @@ class _LedgerScreenState extends State<LedgerScreen> {
       animation: s,
       builder: (context, _) {
         final snap = s.snapshot;
+        // With extendBody the Scaffold reports the whole bottomNavigationBar
+        // (dock + its margin + the system safe area) as the body's bottom
+        // padding, so 14 more lifts the pill 14 above the dock on every phone.
+        final addBottom = MediaQuery.paddingOf(context).bottom + 14;
         return Stack(
           children: [
             _list(snap),
-            if (_selecting) _selectionBar(snap),
+            if (_selecting)
+              _selectionBar(snap)
+            else
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: addBottom,
+                child: Center(
+                  child: _AddEntryButton(onTap: () => _openEntrySheet()),
+                ),
+              ),
           ],
         );
       },
@@ -462,6 +477,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
 
   Widget _header(LedgerSnapshot snap) {
     final t = Theme.of(context).textTheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.fromLTRB(Metrics.pad, 14, Metrics.pad, 4),
       child: Column(
@@ -469,13 +485,13 @@ class _LedgerScreenState extends State<LedgerScreen> {
         children: [
           Row(
             children: [
-              const GlyphMark(
-                seed: 'ledgercalc-mark',
-                size: 22,
-                color: Palette.cyan,
-                stroke: 1.5,
+              Image.asset(
+                'assets/logo_mark.png',
+                width: 24,
+                height: 24,
+                filterQuality: FilterQuality.medium,
               ),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               Text(
                 'LEDGERCALC',
                 style: t.labelSmall?.copyWith(
@@ -483,7 +499,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                   fontFamilyFallback: kMonoFallback,
                   letterSpacing: 3.2,
                   fontWeight: FontWeight.w600,
-                  color: Palette.inkDim,
+                  color: dark ? Palette.inkDim : const Color(0xFF5A6377),
                 ),
               ),
               const Spacer(),
@@ -556,13 +572,6 @@ class _LedgerScreenState extends State<LedgerScreen> {
                 icon: Icons.sms_outlined,
                 tooltip: 'Add from messages',
                 onTap: _openMessages,
-              ),
-              const SizedBox(width: 8),
-              Btn3(
-                label: 'Add',
-                icon: const Icon(Icons.add_rounded),
-                height: 42,
-                onTap: () => _openEntrySheet(),
               ),
             ],
           ),
@@ -1494,18 +1503,10 @@ class _LedgerScreenState extends State<LedgerScreen> {
             Text(
               filtered
                   ? 'Try a different search, or clear the filters to see everything.'
-                  : 'Tap Add for your first entry, or use the calculator and commit a result.',
+                  : 'Tap Add entry below, or use the calculator and commit a result.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            const SizedBox(height: 18),
-            if (!filtered)
-              Btn3(
-                label: 'Add an entry',
-                kind: BtnKind.ghost,
-                icon: const Icon(Icons.add_rounded),
-                onTap: () => _openEntrySheet(),
-              ),
           ],
         ),
       ),
@@ -1514,7 +1515,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
 
   Widget _footer() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Metrics.pad, 26, Metrics.pad, 110),
+      padding: const EdgeInsets.fromLTRB(Metrics.pad, 26, Metrics.pad, 164),
       child: Center(
         child: Text(
           'Stored on this device · ${s.currencySymbol} · month ${s.monthKey}',
@@ -1531,6 +1532,96 @@ class _LedgerScreenState extends State<LedgerScreen> {
 }
 
 // ------------------------------------------------------------------ pieces
+
+/// The one primary action, placed where a thumb reaches it: a glowing pill
+/// floating just above the dock. It replaces the small header button that
+/// fought the ledger name for space and sat in the hardest corner to reach.
+class _AddEntryButton extends StatefulWidget {
+  const _AddEntryButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_AddEntryButton> createState() => _AddEntryButtonState();
+}
+
+class _AddEntryButtonState extends State<_AddEntryButton> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Add entry',
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) {
+          setState(() => _down = false);
+          HapticFeedback.selectionClick();
+          widget.onTap();
+        },
+        child: AnimatedScale(
+          scale: _down ? 0.955 : 1,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          child: Container(
+            height: 56,
+            padding: const EdgeInsets.fromLTRB(8, 8, 24, 8),
+            decoration: BoxDecoration(
+              gradient: Palette.accentGradient,
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
+              boxShadow: [
+                BoxShadow(
+                  color: Palette.violet.withValues(alpha: 0.42),
+                  blurRadius: 28,
+                  spreadRadius: -6,
+                  offset: const Offset(0, 12),
+                ),
+                BoxShadow(
+                  color: Palette.cyan.withValues(alpha: 0.18),
+                  blurRadius: 18,
+                  spreadRadius: -8,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+                  ),
+                  child: const Icon(Icons.add_rounded, size: 24, color: Colors.white),
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  'Add entry',
+                  style: TextStyle(
+                    fontFamily: 'Sora',
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.2,
+                    color: Colors.white,
+                    height: 1.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// The count badge in the header: how many changes from the other phone this
 /// device has not shown yet.

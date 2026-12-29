@@ -36,7 +36,7 @@ shot 02-ledger-activity
 
 echo "3/7 entry sheet + typing"
 boot 12
-click 339 89 1.8
+click 215 817 1.8
 click 200 300 0.8          # amount field
 type_text "348.50"
 click 120 520 1.0          # a category chip

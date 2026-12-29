@@ -268,7 +268,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.text('No entries this month'), findsOneWidget);
-      expect(find.text('Add an entry'), findsOneWidget);
+      expect(find.text('Add entry'), findsOneWidget);
+      expect(find.text('Add an entry'), findsNothing);
     });
 
     testWidgets('delete removes the row and undo puts it back', (tester) async {

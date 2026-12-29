@@ -19,7 +19,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgercalc/src/data/db.dart';
 import 'package:ledgercalc/src/data/ledger_repository.dart';
-import 'package:ledgercalc/src/data/models.dart';
 import 'package:ledgercalc/src/state/ledger_store.dart';
 import 'package:ledgercalc/src/ui/screens/calc_screen.dart';
 import 'package:ledgercalc/src/ui/screens/entry_sheet.dart';
