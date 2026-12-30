@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 
 import '../../data/backup.dart';
 import '../../data/export/backup_io.dart';
@@ -13,6 +12,7 @@ import '../theme/app_theme.dart';
 import '../theme/palette.dart';
 import 'backup_sheet.dart';
 import 'export_sheet.dart';
+import 'share_sheet.dart';
 
 /// Settings: money format, theme, sharing, data in/out. Every row does something.
 class SettingsScreen extends StatefulWidget {
@@ -30,7 +30,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   late final TextEditingController _name;
   String _savedName = '';
-  String? _shareCode;
 
   /// True only when a non-empty name is stored, so the button never says
   /// "Saved" over an empty field.
@@ -251,12 +250,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _sharing(BuildContext context) {
-    final group = s.snapshot.activeGroup;
+    final groups = s.snapshot.groups;
     final ready = s.syncReady;
-    // A ledger shared a week ago must still show its code. Reading it only from
-    // the last tap meant the row fell back to "Share this ledger" on every
-    // visit, and the person pressed Share again to get the same code back.
-    _loadStoredShareCode(group?.id);
     return Padding(
       padding: const EdgeInsets.fromLTRB(Metrics.pad, 24, Metrics.pad, 0),
       child: Column(
@@ -264,7 +259,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           const SectionHead(
             'Sharing',
-            subtitle: 'One code lets another phone open this ledger',
+            subtitle: 'Private ledgers stay here; shared ones link by code',
           ),
           Glass(
             padding: const EdgeInsets.all(14),
@@ -297,131 +292,95 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 ),
                 const Divider(height: 24),
-                if (group == null)
+                const MicroLabel('Your ledgers'),
+                const SizedBox(height: 8),
+                if (groups.isEmpty)
                   Text(
-                    'Open a ledger first, then share it from here.',
+                    'No ledgers yet.',
                     style: Theme.of(context).textTheme.bodySmall,
                   )
-                else ...[
-                  Row(
-                    children: [
-                      CategoryPlate(id: group.id, colorHex: group.colorHex, size: 30),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          group.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'Inter',
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
+                else
+                  for (final g in groups)
+                    Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () async {
+                          await showShareLedgerSheet(
+                            context,
+                            store: s,
+                            groupId: g.id,
+                          );
+                          if (mounted) setState(() {});
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          child: Row(
+                            children: [
+                              CategoryPlate(
+                                id: g.id,
+                                colorHex: g.colorHex,
+                                size: 30,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      g.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontFamily: 'Inter',
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    LedgerShareChip(
+                                      store: s,
+                                      group: g,
+                                      showCode: true,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: Palette.inkFaint,
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  if (_shareCode != null)
-                    _codeBox(context, _shareCode!)
-                  else
-                    Text(
-                      'Share it to get a six-digit code. Anyone who types the code gets this ledger '
-                      'on their phone, and entries flow both ways.',
+                    ),
+                const Divider(height: 22),
+                Btn3(
+                  label: 'Join a ledger with code',
+                  kind: BtnKind.ghost,
+                  icon: const Icon(Icons.key_rounded),
+                  height: 46,
+                  expand: true,
+                  onTap: ready ? _join : null,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Tap a ledger above to see its code or share it. A locked '
+                  'ledger is yours alone; a shared one shows its six-digit code.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (!ready)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(
+                      'Sharing needs a connection to set up.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Btn3(
-                          label: _shareCode == null ? 'Share this ledger' : 'Refresh code',
-                          kind: BtnKind.ghost,
-                          icon: const Icon(Icons.ios_share_rounded),
-                          height: 46,
-                          busy: _busy,
-                          onTap: ready && !_busy ? _share : null,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Btn3(
-                          label: 'Join with code',
-                          icon: const Icon(Icons.key_rounded),
-                          height: 46,
-                          onTap: ready ? _join : null,
-                        ),
-                      ),
-                    ],
                   ),
-                  // Sharing is a two-way door: without this, a member who
-                  // joined never sees the other phone's later entries, and the
-                  // owner never sees theirs.
-                  if (_shareCode != null) ...[
-                    const SizedBox(height: 10),
-                    Btn3(
-                      label: 'Pull new entries now',
-                      kind: BtnKind.quiet,
-                      icon: const Icon(Icons.sync_rounded),
-                      height: 44,
-                      expand: true,
-                      busy: _syncing,
-                      onTap: _syncing ? null : _sync,
-                    ),
-                  ],
-                  if (!ready)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Text(
-                        'Sharing needs a connection to set up.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                ],
               ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _codeBox(BuildContext context, String code) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: Palette.cyan.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(Metrics.r16),
-        border: Border.all(color: Palette.cyan.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const MicroLabel('Share code'),
-              const SizedBox(height: 4),
-              Text(
-                code,
-                style: TextStyle(
-                  fontFamily: 'JetBrainsMono',
-                fontFamilyFallback: kMonoFallback,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 4,
-                  color: Palette.cyan,
-                ),
-              ),
-            ],
-          ),
-          const Spacer(),
-          IconBtn(
-            icon: Icons.copy_rounded,
-            tooltip: 'Copy code',
-            onTap: () async {
-              await Clipboard.setData(ClipboardData(text: code));
-              if (mounted) _toast('Code $code copied.');
-            },
           ),
         ],
       ),
@@ -432,103 +391,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final v = _name.text.trim();
     await s.setDisplayName(v);
     if (!mounted) return;
-    setState(() {
-      _savedName = v;
-      _shareCode = null; // A rename changes who a new share is recorded as.
-    });
+    setState(() => _savedName = v);
     _toast(v.isEmpty ? 'Name cleared.' : 'Saved as $v.');
   }
 
-  /// Reads the stored share code for the open ledger once per ledger, so the
-  /// row shows the code that already exists instead of offering to create one.
-  String? _codeForGroupId;
-  bool _codeLoading = false;
-
-  void _loadStoredShareCode(String? groupId) {
-    if (groupId == null || groupId == _codeForGroupId || _codeLoading) return;
-    _codeLoading = true;
-    _codeForGroupId = groupId;
-    s.shareCodeFor(groupId).then((code) {
-      if (!mounted) return;
-      setState(() {
-        _shareCode = code;
-        _codeLoading = false;
-      });
-    }, onError: (Object _) {
-      if (!mounted) return;
-      setState(() => _codeLoading = false);
-    });
-  }
-
-  Future<void> _share() async {
-    setState(() => _busy = true);
-    try {
-      final r = await s.shareActiveGroup();
-      if (!mounted) return;
-      if (r.ok) {
-        setState(() => _shareCode = r.code);
-        _toast('Shared. Give the code to whoever should join.');
-      } else {
-        _toast(r.error ?? 'Could not share.');
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  bool _syncing = false;
-
-  Future<void> _sync() async {
-    setState(() => _syncing = true);
-    try {
-      final n = await s.syncNow();
-      if (!mounted) return;
-      final err = s.lastSyncError;
-      if (err != null && err.isNotEmpty) {
-        // A pull that failed is not "up to date" — say what went wrong.
-        _toast("Couldn't reach the server: $err");
-      } else {
-        _toast(n == 0
-            ? 'Already up to date.'
-            : '$n ${n == 1 ? 'entry' : 'entries'} pulled from your shared ledgers.');
-      }
-    } catch (e) {
-      if (mounted) _toast('Could not reach the server: $e');
-    } finally {
-      if (mounted) setState(() => _syncing = false);
-    }
-  }
-
   Future<void> _join() async {
-    final ctl = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Join a ledger'),
-        content: TextField(
-          controller: ctl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          maxLength: 6,
-          style: TextStyle(
-            fontFamily: 'JetBrainsMono',
-                fontFamilyFallback: kMonoFallback,
-            fontSize: 20,
-            letterSpacing: 6,
-          ),
-          decoration: const InputDecoration(hintText: '123456'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
-            child: const Text('Join'),
-          ),
-        ],
-      ),
-    );
-    ctl.dispose();
-    if (code == null || code.isEmpty || !mounted) return;
+    final code = await showJoinCodeDialog(context);
+    if (code == null || !mounted) return;
     setState(() => _busy = true);
     try {
       final r = await s.joinByCode(code);
@@ -538,11 +407,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // arrived are on screen instead of in a ledger the person has to find.
         await s.selectGroup(s.activeGroupId);
       }
-      _toast(r.ok
-          ? (r.existing
-              ? 'Opened ${r.folderName ?? 'the ledger'} — already joined, ${r.pulledEntries} entries pulled.'
-              : 'Joined ${r.folderName ?? 'the ledger'} — ${r.pulledEntries} entries pulled.')
-          : (r.error ?? 'Could not join.'));
+      _toast(joinResultMessage(r));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -773,21 +638,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'LedgerCalc',
-                      style: TextStyle(
-                        fontFamily: 'Sora',
-                        fontFamilyFallback: kMonoFallback,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'LedgerCalc',
+                        style: TextStyle(
+                          fontFamily: 'Sora',
+                          fontFamilyFallback: kMonoFallback,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    Text('Version 7.5.6 · build 51 · $cats categories',
-                        style: Theme.of(context).textTheme.bodySmall),
-                  ],
+                      Text('Version 7.5.7 · build 52 · $cats categories',
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -901,7 +768,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _theme = theme;
         _savedName = name;
         _name.text = name;
-        _shareCode = null; // ids changed under the sharing row
       });
       widget.onThemeChanged(theme);
       _toast(outcome.sentence);

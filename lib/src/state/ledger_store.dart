@@ -804,17 +804,35 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<ShareResult> shareActiveGroup() async {
-    final s = _sync;
     final g = _snapshot.activeGroup;
-    if (s == null) return const ShareResult.failed('Sharing is not set up on this device.');
     if (g == null) return const ShareResult.failed('Open a group first.');
+    return shareGroupById(g.id);
+  }
+
+  /// Shares any ledger on this phone, whether or not it is the one on screen.
+  ///
+  /// The picker and the ledger header both let a person share the ledger they
+  /// are looking at, so the share action must not depend on whichever ledger
+  /// happened to be active. The code is written to the group row so every
+  /// Private / Shared chip updates from the same source of truth.
+  Future<ShareResult> shareGroupById(String groupId) async {
+    final s = _sync;
+    if (s == null) return const ShareResult.failed('Sharing is not set up on this device.');
+    LedgerGroup? g;
+    for (final x in _snapshot.groups) {
+      if (x.id == groupId) {
+        g = x;
+        break;
+      }
+    }
+    if (g == null) return const ShareResult.failed('That ledger is no longer here.');
     // An entry added a moment ago may still be pushing; let it finish so the
     // share pass below sees its mapping and cannot upload the same entry a
     // second time.
     await flushPendingPushes();
     final result = await s.shareGroup(g, currency: _currencySymbol);
     if (result.ok && result.code != null) {
-      await _repo.setGroupShareCode(g.id, result.code);
+      await _repo.setGroupShareCode(g.id, result.code!);
       // Every live entry in the WHOLE ledger, not only the month or filter on
       // screen. pushAdd is idempotent, so pressing Share again (or restoring a
       // backup whose sync mapping is gone) reuses the server row instead of
@@ -843,6 +861,10 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
     final existingGroup = await s.groupIdForCode(code.trim());
     if (existingGroup != null) {
       final pulled = await s.pullEntries(existingGroup);
+      // Keep the group row in step with the sync layer: joined ledgers must
+      // read as Shared everywhere (chip, picker, Settings, backup), including
+      // ones joined before the column was filled in.
+      await _repo.setGroupShareCode(existingGroup, code.trim());
       _activeGroupId = existingGroup;
       await refresh();
       String? existingName;
@@ -864,6 +886,9 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
       return result;
     }
     await _repo.renameGroup(g.id, result.folderName ?? 'Shared');
+    // The folder's secret code is the code the person typed; storing it on the
+    // group is what makes the joined ledger show as Shared from now on.
+    await _repo.setGroupShareCode(g.id, code.trim());
     _activeGroupId = g.id;
     await refresh();
     return result;

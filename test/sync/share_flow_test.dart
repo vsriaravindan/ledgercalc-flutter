@@ -124,6 +124,49 @@ void main() {
     await mate.close();
   });
 
+  test('sharing a non-active ledger marks only it shared, and joins carry the code',
+      () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    final mate = Phone('visga', server);
+    await owner.boot();
+    await mate.boot();
+
+    final personalId = owner.store.activeGroupId!;
+    await owner.store.renameGroup(personalId, 'visa');
+    await owner.store.createGroup('a2 calc');
+    final a2 = owner.store.snapshot.groups.firstWhere((g) => g.name == 'a2 calc');
+    await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 40500,
+      categoryId: 'food',
+      note: 'Poori',
+    );
+    // Back to visa: share 'a2 calc' while another ledger is on screen.
+    await owner.store.selectGroup(personalId);
+    final share = await owner.store.shareGroupById(a2.id);
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    expect(share.code, isNotNull);
+    await owner.store.flushPendingPushes();
+
+    final ownerGroups = owner.store.snapshot.groups;
+    expect(ownerGroups.firstWhere((g) => g.id == a2.id).shareCode, share.code);
+    expect(ownerGroups.firstWhere((g) => g.id == personalId).shareCode, isNull);
+    expect(owner.store.snapshot.activeGroup?.id, personalId,
+        reason: 'sharing from the picker must not switch ledgers');
+
+    // The friend joins: their ledger carries the code, so it reads as Shared.
+    final join = await mate.store.joinByCode(share.code!);
+    expect(join.ok, isTrue, reason: join.error ?? '');
+    final joined = mate.store.snapshot.activeGroup!;
+    expect(joined.name, 'a2 calc');
+    expect(joined.shareCode, share.code);
+    expect(mate.store.snapshot.entries.any((e) => e.note == 'Poori'), isTrue);
+
+    await owner.close();
+    await mate.close();
+  });
+
   // The bug the person reported: the owner of a shared ledger presses "Pull new
   // entries now" and their own entries come back a second time.
   //

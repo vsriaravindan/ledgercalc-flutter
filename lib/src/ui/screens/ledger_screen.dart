@@ -18,6 +18,7 @@ import 'entry_sheet.dart';
 import 'export_sheet.dart';
 import 'messages_sheet.dart';
 import 'notices_sheet.dart';
+import 'share_sheet.dart';
 
 /// Home: where the money is, this month, and what moved it.
 class LedgerScreen extends StatefulWidget {
@@ -537,34 +538,58 @@ class _LedgerScreenState extends State<LedgerScreen> {
           Row(
             children: [
               Expanded(
-                child: GestureDetector(
-                  onTap: () => _showGroupPicker(snap),
-                  behavior: HitTestBehavior.opaque,
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          snap.activeGroup?.name ?? 'All ledgers',
-                          style: t.displaySmall,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: GestureDetector(
+                        onTap: () => _showGroupPicker(snap),
+                        behavior: HitTestBehavior.opaque,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                snap.activeGroup?.name ?? 'All ledgers',
+                                style: t.displaySmall,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: dark
+                                    ? Colors.white.withValues(alpha: 0.07)
+                                    : const Color(0xFFEDF0F6),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.unfold_more_rounded,
+                                size: 14,
+                                color: dark ? Palette.inkDim : const Color(0xFF5A6377),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.07),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.unfold_more_rounded,
-                          size: 14,
-                          color: Palette.inkDim,
+                    ),
+                    if (snap.activeGroup != null) ...[
+                      const SizedBox(width: 6),
+                      // One glance tells whose ledger this is: a lock for
+                      // Private, a people pill for Shared. Tapping it opens the
+                      // share sheet for this ledger, not Settings.
+                      LedgerShareChip(
+                        store: s,
+                        group: snap.activeGroup!,
+                        onTap: () => showShareLedgerSheet(
+                          context,
+                          store: s,
+                          groupId: snap.activeGroup!.id,
                         ),
                       ),
                     ],
-                  ),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
@@ -1920,6 +1945,50 @@ class _GroupSheet extends StatefulWidget {
 class _GroupSheetState extends State<_GroupSheet> {
   final _name = TextEditingController();
   bool _adding = false;
+  bool _joining = false;
+
+  /// Opens the share screen for one ledger right inside the picker, so a
+  /// ledger can be shared without first switching to it or visiting Settings.
+  Future<void> _openShare(LedgerGroup g) async {
+    await showShareLedgerSheet(context, store: _store, groupId: g.id);
+    if (mounted) setState(() {});
+  }
+
+  /// Joins a ledger by its six-digit code. The joined ledger becomes the open
+  /// one, so the picker closes onto the entries that just arrived.
+  Future<void> _joinWithCode() async {
+    final code = await showJoinCodeDialog(context);
+    if (code == null || !mounted) return;
+    setState(() => _joining = true);
+    try {
+      final r = await _store.joinByCode(code);
+      if (!mounted) return;
+      if (r.ok) {
+        await _store.selectGroup(_store.activeGroupId);
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.pop(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(SnackBar(content: Text(joinResultMessage(r))));
+      } else {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Could not join'),
+            content: Text(r.error ?? 'Could not join that ledger.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _joining = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -2118,6 +2187,21 @@ class _GroupSheetState extends State<_GroupSheet> {
                               fontSize: 14.5,
                             ),
                           ),
+                          // Private (lock) or Shared with its code (people).
+                          // Tapping the chip opens this ledger's share screen
+                          // without selecting it or going to Settings.
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: LedgerShareChip(
+                                store: _store,
+                                group: g,
+                                showCode: true,
+                                onTap: () => _openShare(g),
+                              ),
+                            ),
+                          ),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -2199,12 +2283,29 @@ class _GroupSheetState extends State<_GroupSheet> {
                 ],
               )
             else
-              Btn3(
-                label: 'New ledger',
-                kind: BtnKind.ghost,
-                icon: const Icon(Icons.add_rounded),
-                expand: true,
-                onTap: () => setState(() => _adding = true),
+              Row(
+                children: [
+                  Expanded(
+                    child: Btn3(
+                      label: 'Join with code',
+                      kind: BtnKind.ghost,
+                      icon: const Icon(Icons.key_rounded),
+                      height: 46,
+                      busy: _joining,
+                      onTap: _joining ? null : _joinWithCode,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Btn3(
+                      label: 'New ledger',
+                      kind: BtnKind.ghost,
+                      icon: const Icon(Icons.add_rounded),
+                      height: 46,
+                      onTap: () => setState(() => _adding = true),
+                    ),
+                  ),
+                ],
               ),
           ],
         ),
