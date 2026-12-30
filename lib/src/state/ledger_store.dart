@@ -971,8 +971,14 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
       for (final g in _snapshot.groups) {
         final code = g.shareCode;
         if (code == null || code.isEmpty) continue;
-        if (await s.shareCodeFor(g.id) == null) {
+        final stored = await s.shareCodeFor(g.id);
+        if (stored == null) {
           await _repo.setGroupShareCode(g.id, null);
+          shareChanged = true;
+        } else if (stored != code) {
+          // The owner's code was rotated on the server and picked up by the
+          // sync layer; show the live code instead of a retired one.
+          await _repo.setGroupShareCode(g.id, stored);
           shareChanged = true;
         }
       }

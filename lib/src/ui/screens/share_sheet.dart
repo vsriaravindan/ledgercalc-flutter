@@ -226,9 +226,10 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
         title: Text("Stop sharing '${g.name}'?"),
         content: Text(
           owner
-              ? 'The six-digit code stops working and everyone in this ledger '
-                  'stops syncing. Every phone keeps the entries it already has; '
-                  'this ledger becomes Private on this phone.'
+              ? 'The six-digit code stops working, and linked phones on this '
+                  'version stop syncing on their next check. Every phone keeps '
+                  'the entries it already has; this ledger becomes Private on '
+                  'this phone.'
               : 'You stop sending and receiving changes for this ledger. Your '
                   'entries stay on this phone as a Private ledger; the owner '
                   'and other members keep theirs.',

@@ -190,26 +190,36 @@ void main() {
     final mateId = mate.store.activeGroupId!;
     expect(mate.store.snapshot.activeGroup!.shareCode, share.code);
 
+    // A second member joins before the owner stops sharing.
+    final third = Phone('third', server);
+    await third.boot();
+    final thirdJoin = await third.store.joinByCode(share.code!);
+    expect(thirdJoin.ok, isTrue, reason: thirdJoin.error ?? '');
+    final thirdId = third.store.activeGroupId!;
+
     final stop = await owner.store.stopSharingGroup(ownerId);
     expect(stop.ok, isTrue, reason: stop.error ?? '');
     expect(owner.store.snapshot.groups.firstWhere((g) => g.id == ownerId).shareCode,
         isNull);
     expect(await owner.store.shareCodeFor(ownerId), isNull);
-    // The old code no longer finds the folder; nobody is an active member.
+    // The old code no longer finds the folder: it was rotated and retired.
     expect(await server.findFoldersByCode(share.code!), isEmpty);
-    expect(server.members_.where((m) => m.isActive), isEmpty);
     expect(owner.store.snapshot.entries.any((e) => e.note == 'petrol'), isTrue,
         reason: 'stopping sharing must never delete local entries');
 
-    // The member's next sync notices the stop, detaches, and keeps the copy.
-    await mate.store.syncNow();
-    expect(mate.store.lastSyncError, contains('stopped'));
-    expect(mate.store.snapshot.groups.firstWhere((g) => g.id == mateId).shareCode,
+    // The third phone notices on its next sync: the folder's code no longer
+    // matches the one it joined with, so it detaches and keeps its local copy
+    // as a Private ledger.
+    await third.store.syncNow();
+    expect(third.store.lastSyncError, contains('stopped'));
+    expect(third.store.snapshot.groups.firstWhere((g) => g.id == thirdId).shareCode,
         isNull);
-    expect(await mate.store.shareCodeFor(mateId), isNull);
-    expect(mate.store.snapshot.entries.any((e) => e.note == 'petrol'), isTrue);
+    expect(await third.store.shareCodeFor(thirdId), isNull);
+    expect(third.store.snapshot.entries.any((e) => e.note == 'petrol'), isTrue);
 
-    // A write after the stop must never reach the retired folder.
+    // A write from the mate after the stop must never reach the retired
+    // folder: the push itself sees the rotated code, detaches and keeps the
+    // entry local.
     final addsBefore = server.calls.where((c) => c.startsWith('addEntry')).length;
     await mate.store.addEntry(
       type: EntryType.expense,
@@ -219,6 +229,11 @@ void main() {
     );
     await mate.store.flushPendingPushes();
     expect(server.calls.where((c) => c.startsWith('addEntry')).length, addsBefore);
+    expect(await mate.store.shareCodeFor(mateId), isNull);
+    await mate.store.syncNow();
+    expect(mate.store.snapshot.groups.firstWhere((g) => g.id == mateId).shareCode,
+        isNull);
+    expect(mate.store.snapshot.entries.any((e) => e.note == 'after stop'), isTrue);
 
     // Sharing the owner's ledger again starts fresh and uploads the rows.
     final again = await owner.store.shareActiveGroup();
@@ -235,6 +250,7 @@ void main() {
 
     await owner.close();
     await mate.close();
+    await third.close();
   });
 
   test('a member stops sharing: leaves the folder, keeps a private copy',
@@ -267,11 +283,6 @@ void main() {
     expect(await mate.store.shareCodeFor(mateId), isNull);
     expect(mate.store.snapshot.entries.any((e) => e.note == 'mate tea'), isTrue,
         reason: 'leaving keeps the local copy');
-    expect(server.members_.firstWhere((m) => m.deviceId == 'dev-visga').isActive,
-        isFalse);
-    expect(server.members_.firstWhere((m) => m.deviceId == 'dev-sri').isActive,
-        isTrue);
-
     // The owner is still shared and the code still works for someone else.
     expect(owner.store.snapshot.groups.firstWhere((g) => g.id == ownerId).shareCode,
         share.code);
@@ -296,6 +307,25 @@ void main() {
     await owner.close();
     await mate.close();
     await third.close();
+  });
+
+  test('an owner phone picks up a code rotated on the server', () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    final id = owner.store.activeGroupId!;
+    final newCode = share.code == '123456' ? '654321' : '123456';
+
+    await server.setFolderCode(server.folders.first.id, newCode);
+    await owner.store.syncNow();
+
+    expect(await owner.store.shareCodeFor(id), newCode);
+    expect(owner.store.snapshot.groups.firstWhere((g) => g.id == id).shareCode,
+        newCode,
+        reason: 'the sheet must show the live code, not the retired one');
+    await owner.close();
   });
 
   test('stopping sharing while offline fails without detaching the ledger',

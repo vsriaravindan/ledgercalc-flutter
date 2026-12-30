@@ -18,6 +18,7 @@ class SyncException implements Exception {
 /// into a user-facing sentence and never let it block a local write.
 abstract class SyncTransport {
   Future<List<SharedFolderRow>> findFoldersByCode(String secretCode);
+  Future<SharedFolderRow?> folderById(int folderId);
   Future<SharedFolderRow> createFolder(SharedFolderRow draft);
   Future<bool> setFolderUsedCount(int folderId, int usedCount);
 

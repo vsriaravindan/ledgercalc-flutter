@@ -431,12 +431,14 @@ class SharedLedgerRepository {
   }
 
   /// Whether this device created the folder behind [groupId]. Reads the live
-  /// member list; offline it answers false, which only changes the wording of
+  /// folder row; offline it answers false, which only changes the wording of
   /// the stop-sharing confirmation.
   Future<bool> isOwnerOf(String groupId) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return false;
     try {
+      final folder = await _transport.folderById(folderId);
+      if (folder != null) return folder.ownerDeviceId == deviceId;
       final active = await _transport.members(folderId);
       return active.any((m) => m.deviceId == deviceId && m.isOwner);
     } on SyncException {
@@ -444,19 +446,25 @@ class SharedLedgerRepository {
     }
   }
 
-  /// Stops sharing [groupId] on this phone and, as far as the frozen schema
-  /// allows, on every phone linked to it.
+  /// Stops sharing [groupId] on this phone and tells every linked phone to do
+  /// the same, using only operations the deployed server grants the anon key.
   ///
-  ///  * The owner: retires the six-digit code (so nobody new can join) and
-  ///    deactivates every active member, then detaches locally.
-  ///  * A member: deactivates this device's membership, then detaches locally.
+  ///  * The owner: rotates the folder's six-digit code (UPDATE on
+  ///    `shared_folders` is allowed). The old code no longer finds the folder,
+  ///    and every member's app compares the folder's current code with the one
+  ///    it joined with — on the next sync it sees the mismatch, detaches and
+  ///    keeps its local copy as a Private ledger.
+  ///  * A member: nothing server-side is permitted or needed (the server grants
+  ///    no UPDATE on `shared_members`); this phone detaches locally and stops
+  ///    sending or receiving changes, while the owner and other members keep
+  ///    their copy.
   ///
   /// Detaching removes this ledger's folder, code, folder-seen marker and
   /// per-entry server-row mappings, so every later push/pull is a no-op, the
   /// ledger reads as Private, and sharing it again creates a fresh folder and
-  /// code instead of reusing the retired one. The local entries are never
-  /// touched. On a network failure nothing is detached and an error is returned;
-  /// the person can try again when back online.
+  /// code instead of reusing the retired one. Local entries are never touched.
+  /// If the owner's code rotation fails (offline / refused) nothing is detached
+  /// and an error is returned, so the person can retry.
   Future<SyncOutcome> stopSharing(String groupId) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) {
@@ -466,15 +474,17 @@ class SharedLedgerRepository {
       return const SyncOutcome.succeeded();
     }
     try {
-      final active = await _transport.members(folderId);
-      final owner = active.any((m) => m.deviceId == deviceId && m.isOwner);
+      // Read the folder without swallowing errors: if the network is down we
+      // cannot know whether this device owns the code, and guessing would let
+      // an owner detach locally while the old code still works for everyone
+      // else. The person retries when back online.
+      final folder = await _transport.folderById(folderId);
+      final owner = folder != null
+          ? folder.ownerDeviceId == deviceId
+          : (await _transport.members(folderId))
+              .any((m) => m.deviceId == deviceId && m.isOwner);
       if (owner) {
         await _transport.setFolderCode(folderId, generateSecretCode());
-        for (final m in active) {
-          await _transport.setMemberActive(m.id, false);
-        }
-      } else {
-        await _transport.deactivateDevice(folderId, deviceId);
       }
       await _detachLocal(groupId, folderId);
       return const SyncOutcome.succeeded();
@@ -483,6 +493,33 @@ class SharedLedgerRepository {
     } catch (_) {
       return const SyncOutcome.failed(
           'Could not stop sharing. Check your connection and try again.');
+    }
+  }
+
+  /// True when this device is a member (not the owner) of the folder and the
+  /// owner has rotated the join code since this phone joined. Detaches locally
+  /// so the ledger becomes Private and no later call reaches the retired folder.
+  Future<bool> _ownerStoppedSharing(String groupId, int folderId) async {
+    try {
+      final folder = await _transport.folderById(folderId);
+      if (folder == null) return false;
+      final stored = await _ids.read('sharecode:$groupId');
+      if (folder.ownerDeviceId == deviceId) {
+        // The owner's own folder: if its code was rotated on the server (for
+        // example a previous stop-sharing attempt that stopped halfway), keep
+        // the local code in step so the sheet never shows a retired code.
+        if (stored != null && stored.isNotEmpty && stored != folder.secretCode) {
+          await _ids.write('sharecode:$groupId', folder.secretCode);
+        }
+        return false;
+      }
+      if (stored == null || stored.isEmpty) return false;
+      if (folder.secretCode == stored) return false;
+      await _detachLocal(groupId, folderId);
+      return true;
+    } on SyncException {
+      // Let the real call report the network failure.
+      return false;
     }
   }
 
@@ -535,6 +572,10 @@ class SharedLedgerRepository {
   Future<SyncOutcome> _pushAddOnce(String groupId, LedgerEntry entry) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const SyncOutcome.succeeded();
+    if (await _ownerStoppedSharing(groupId, folderId)) {
+      return const SyncOutcome.failed(
+          'Sharing was stopped for this ledger. Your entry is saved as Private.');
+    }
     try {
       // Already uploaded (or already pulled from the server): the stored
       // mapping is the truth. Pressing Share again, or refreshing the code,
@@ -631,6 +672,9 @@ class SharedLedgerRepository {
   }) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const SyncOutcome.succeeded();
+    if (await _ownerStoppedSharing(groupId, folderId)) {
+      return const SyncOutcome.failed('Sharing was stopped for this ledger.');
+    }
     final serverRow = await _serverRowFor(entry.id, folderId);
     if (serverRow == null) return const SyncOutcome.succeeded();
     // Marked before the call, cleared after it: if this phone goes offline the
@@ -664,6 +708,9 @@ class SharedLedgerRepository {
   Future<SyncOutcome> pushDelete(String groupId, LedgerEntry entry) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const SyncOutcome.succeeded();
+    if (await _ownerStoppedSharing(groupId, folderId)) {
+      return const SyncOutcome.failed('Sharing was stopped for this ledger.');
+    }
     final serverRow = await _serverRowFor(entry.id, folderId);
     if (serverRow == null) return const SyncOutcome.succeeded();
     try {
@@ -695,6 +742,9 @@ class SharedLedgerRepository {
   Future<SyncOutcome> pushUndelete(String groupId, LedgerEntry entry) async {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const SyncOutcome.succeeded();
+    if (await _ownerStoppedSharing(groupId, folderId)) {
+      return const SyncOutcome.failed('Sharing was stopped for this ledger.');
+    }
     final serverRow = await _serverRowFor(entry.id, folderId);
     if (serverRow == null) return const SyncOutcome.succeeded();
     try {
@@ -722,12 +772,18 @@ class SharedLedgerRepository {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const PullResult(pulled: 0);
     try {
-      // If this device was a member and its membership is now inactive, the
-      // owner stopped sharing (or removed this phone): stop syncing and detach
-      // so the ledger becomes private locally and no later push can quietly
-      // reach the retired folder. A device with no member row at all is a
-      // backup restored onto a new phone — it keeps pulling from the old
-      // folder, as before.
+      // The owner rotates the join code when they stop sharing. A member's
+      // stored code no longer matches the folder's current code: detach and
+      // stop syncing, keeping the local copy as a Private ledger.
+      if (await _ownerStoppedSharing(groupId, folderId)) {
+        return const PullResult(
+          pulled: 0,
+          error: 'Sharing was stopped for this ledger. It is Private on this phone now.',
+        );
+      }
+      // A member whose membership row was deactivated by an older client is
+      // stopped the same way. A device with no member row at all is a backup
+      // restored onto a new phone — it keeps pulling from the old folder.
       final members = await _transport.members(folderId, activeOnly: false);
       final mine = members.where((m) => m.deviceId == deviceId).toList();
       if (mine.isNotEmpty && !mine.any((m) => m.isActive)) {

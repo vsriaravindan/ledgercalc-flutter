@@ -651,7 +651,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      Text('Version 7.5.8 · build 53 · $cats categories',
+                      Text('Version 7.5.9 · build 54 · $cats categories',
                           style: Theme.of(context).textTheme.bodySmall),
                     ],
                   ),

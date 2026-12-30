@@ -38,6 +38,16 @@ class FakeTransport implements SyncTransport {
   }
 
   @override
+  Future<SharedFolderRow?> folderById(int folderId) async {
+    calls.add('folder:$folderId');
+    _maybeFail();
+    for (final f in folders) {
+      if (f.id == folderId) return f;
+    }
+    return null;
+  }
+
+  @override
   Future<SharedFolderRow> createFolder(SharedFolderRow draft) async {
     calls.add('createFolder:${draft.folderName}');
     _maybeFail();

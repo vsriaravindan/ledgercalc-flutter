@@ -126,6 +126,21 @@ class SupabaseTransport implements SyncTransport {
   }
 
   @override
+  Future<SharedFolderRow?> folderById(int folderId) async {
+    final text = await _send(
+      'GET',
+      _uri('shared_folders', {
+        'select': '*',
+        'id': 'eq.$folderId',
+        'limit': '1',
+      }),
+      _headers(),
+    );
+    final rows = _rows(text);
+    return rows.isEmpty ? null : SharedFolderRow.fromJson(rows.first);
+  }
+
+  @override
   Future<SharedFolderRow> createFolder(SharedFolderRow draft) async {
     final text = await _send(
       'POST',
