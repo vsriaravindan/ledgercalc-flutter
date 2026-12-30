@@ -149,6 +149,48 @@ void main() {
     expect(find.textContaining('Petrol'), findsWidgets);
   });
 
+  testWidgets('an alert names the ledger the other phone changed',
+      (tester) async {
+    final store = (await tester.runAsync(() async {
+      final dir = Directory.systemTemp.createTempSync('lc_notice_ledger_');
+      final db = await Db.openAt('${dir.path}/n.db');
+      final repo = LedgerRepository(db);
+      await repo.seedIfEmpty();
+      final s = LedgerStore(repo);
+      await s.init();
+      final firstId = s.activeGroupId!;
+      await s.createGroup('a2 calc');
+      final a2 = s.snapshot.groups.firstWhere((g) => g.name == 'a2 calc');
+      await repo.addNotice(SyncNotice(
+        id: 'n-a2',
+        groupId: a2.id,
+        kind: SyncNoticeKind.deleted,
+        actorName: 'Visakan',
+        entryLocalId: '',
+        at: DateTime.now().millisecondsSinceEpoch,
+        amountCents: 40500,
+        entryType: EntryType.expense,
+        label: 'Poori',
+      ));
+      // The person is looking at a different ledger when the alert arrives.
+      await s.selectGroup(firstId);
+      await s.refreshNotices();
+      return s;
+    }))!;
+    await _boot(tester, store);
+    await _tapAndSettle(
+        tester, find.bySemanticsLabel('1 change from the other phone'));
+
+    expect(find.text('What changed'), findsOneWidget);
+    expect(find.text('Visakan deleted −₹405.00 — Poori'), findsOneWidget);
+    expect(find.text('a2 calc'), findsOneWidget,
+        reason: 'every alert names the ledger it belongs to');
+    expect(
+      find.text('Changes the other phone made to your shared ledgers'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('opening the list keeps the badge until the alerts are deleted',
       (tester) async {
     final store = await _storeWithNotices(tester);

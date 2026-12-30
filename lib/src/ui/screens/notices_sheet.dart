@@ -106,7 +106,7 @@ class _NoticesSheetState extends State<_NoticesSheet> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Changes the other phone made to this ledger',
+                          'Changes the other phone made to your shared ledgers',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -204,6 +204,16 @@ class _NoticesSheetState extends State<_NoticesSheet> {
   /// rebuild it differently.
   Widget _row(BuildContext context, SyncNotice n, {required bool fresh}) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    // The alert list is shared across every ledger, so each row has to say
+    // which ledger the other phone changed. Without this, "Visakan deleted
+    // −₹405 — Poori" is ambiguous when two or more ledgers are joined.
+    String? ledgerName;
+    for (final g in s.snapshot.groups) {
+      if (g.id == n.groupId) {
+        ledgerName = g.name;
+        break;
+      }
+    }
     final (color, icon) = switch (n.kind) {
       SyncNoticeKind.deleted => (Palette.loss, Icons.delete_outline_rounded),
       SyncNoticeKind.restored => (Palette.gain, Icons.undo_rounded),
@@ -245,6 +255,10 @@ class _NoticesSheetState extends State<_NoticesSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (ledgerName != null && ledgerName.trim().isNotEmpty) ...[
+                  _ledgerChip(ledgerName.trim(), dark),
+                  const SizedBox(height: 5),
+                ],
                 Text(
                   // The person's line, verbatim, in this app's currency.
                   n.sentence(symbol: s.currencySymbol),
@@ -296,6 +310,45 @@ class _NoticesSheetState extends State<_NoticesSheet> {
             constraints: const BoxConstraints.tightFor(width: 36, height: 36),
             padding: EdgeInsets.zero,
             onPressed: () => s.deleteNotice(n.id),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The ledger's name on a small folder chip, so every alert says where the
+  /// change happened.
+  Widget _ledgerChip(String name, bool dark) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 230),
+      padding: const EdgeInsets.fromLTRB(7, 3, 9, 3),
+      decoration: BoxDecoration(
+        color: Palette.violet.withValues(alpha: dark ? 0.16 : 0.09),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Palette.violet.withValues(alpha: 0.32)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.folder_rounded,
+            size: 11,
+            color: dark ? Palette.ink : Palette.violetDeep,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.15,
+                color: dark ? Palette.ink : Palette.violetDeep,
+              ),
+            ),
           ),
         ],
       ),
