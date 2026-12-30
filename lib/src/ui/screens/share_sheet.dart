@@ -185,7 +185,10 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
   bool _loading = true;
   bool _busy = false;
   bool _syncing = false;
+  bool _stopping = false;
   bool _copied = false;
+  bool _isOwner = false;
+  bool _ownerKnown = false;
   String? _note;
   bool _noteIsError = false;
 
@@ -195,6 +198,91 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
   void initState() {
     super.initState();
     _resolveCode();
+    _resolveOwner();
+  }
+
+  Future<void> _resolveOwner() async {
+    final owner = await s.isShareOwner(widget.groupId);
+    if (!mounted) return;
+    setState(() {
+      _isOwner = owner;
+      _ownerKnown = true;
+    });
+  }
+
+  Future<void> _confirmStop() async {
+    final g = _group;
+    if (g == null) return;
+    var owner = _isOwner;
+    if (!_ownerKnown) {
+      owner = await s.isShareOwner(widget.groupId);
+      if (!mounted) return;
+    }
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: dark ? Palette.canvasLift : Colors.white,
+        title: Text("Stop sharing '${g.name}'?"),
+        content: Text(
+          owner
+              ? 'The six-digit code stops working and everyone in this ledger '
+                  'stops syncing. Every phone keeps the entries it already has; '
+                  'this ledger becomes Private on this phone.'
+              : 'You stop sending and receiving changes for this ledger. Your '
+                  'entries stay on this phone as a Private ledger; the owner '
+                  'and other members keep theirs.',
+          style: const TextStyle(fontFamily: 'Inter', fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Stop sharing',
+              style: TextStyle(color: Palette.loss, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _stopping = true;
+      _note = null;
+    });
+    try {
+      final r = await s.stopSharingGroup(widget.groupId);
+      if (!mounted) return;
+      if (r.ok) {
+        setState(() {
+          _code = null;
+          _copied = false;
+          _isOwner = false;
+          _ownerKnown = true;
+          _note = 'Sharing stopped. This ledger is Private now.';
+          _noteIsError = false;
+        });
+      } else {
+        setState(() {
+          _note = r.error ?? 'Could not stop sharing.';
+          _noteIsError = true;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _note = 'Could not stop sharing: $e';
+          _noteIsError = true;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _stopping = false);
+    }
   }
 
   LedgerGroup? get _group {
@@ -523,6 +611,16 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
                   'Reopen this ledger any time from its Shared chip. Changes the '
                   'other phone makes appear under the alerts bell in the header.',
                   style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                Btn3(
+                  label: 'Stop sharing',
+                  kind: BtnKind.danger,
+                  icon: const Icon(Icons.link_off_rounded),
+                  expand: true,
+                  height: 46,
+                  busy: _stopping,
+                  onTap: _stopping ? null : _confirmStop,
                 ),
               ],
               if (_note != null && _note!.isNotEmpty) ...[

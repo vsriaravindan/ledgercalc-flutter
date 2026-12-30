@@ -166,6 +166,8 @@ void main() {
     await _tapAndSettle(tester, find.byIcon(Icons.unfold_more_rounded));
     await _tapAndSettle(tester, find.text('Shared · $a2Code'));
     await _shot(tester, '04-share-shared');
+    await _tapAndSettle(tester, find.text('Stop sharing'));
+    await _shot(tester, '06-stop-sharing-dialog');
   });
 
   testWidgets('capture settings sharing list', (tester) async {

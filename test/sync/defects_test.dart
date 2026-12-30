@@ -34,6 +34,10 @@ class MapSink implements SharedEntrySink {
     rows.remove(id);
   }
 
+  @override
+  Future<List<String>> entryIdsForGroup(String groupId) async =>
+      rows.values.where((e) => e.groupId == groupId).map((e) => e.id).toList();
+
   /// What this sink was told about the other phone, in order.
   final List<SyncNotice> notices = [];
 

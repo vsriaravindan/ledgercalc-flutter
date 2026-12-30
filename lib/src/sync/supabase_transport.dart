@@ -147,6 +147,13 @@ class SupabaseTransport implements SyncTransport {
         {'used_count': usedCount},
       );
 
+  @override
+  Future<bool> setFolderCode(int folderId, String secretCode) => _patch(
+        'shared_folders',
+        {'id': 'eq.$folderId'},
+        {'secret_code': secretCode},
+      );
+
   // ------------------------------------------------------------- members
 
   @override

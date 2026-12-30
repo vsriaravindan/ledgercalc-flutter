@@ -690,6 +690,25 @@ class LedgerRepository {
     return n;
   }
 
+  /// Drops one setting row. Used when a ledger stops sharing and its local
+  /// folder/code mapping must disappear so it reads as Private and no longer
+  /// syncs.
+  Future<void> deleteSetting(String key) async {
+    await _db.delete('setting', where: 'key = ?', whereArgs: [key]);
+  }
+
+  /// Every entry id in a ledger, tombstones included, so stopping sharing can
+  /// clear the per-entry server mappings that belonged to that folder.
+  Future<List<String>> entryIdsForGroup(String groupId) async {
+    final rows = await _db.query(
+      'ledger_entry',
+      columns: ['id'],
+      where: 'group_id = ?',
+      whereArgs: [groupId],
+    );
+    return rows.map((r) => r['id'] as String).toList();
+  }
+
   /// Setting keys beginning with [prefix], so the sync layer can map a derived
   /// integer id back to the local entry that owns it without keeping an index.
   Future<List<String>> settingKeysStartingWith(String prefix) async {

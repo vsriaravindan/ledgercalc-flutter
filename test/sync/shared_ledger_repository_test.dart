@@ -33,6 +33,10 @@ class ListSink implements SharedEntrySink {
     rows.removeWhere((e) => e.id == id);
   }
 
+  @override
+  Future<List<String>> entryIdsForGroup(String groupId) async =>
+      rows.where((e) => e.groupId == groupId).map((e) => e.id).toList();
+
   final List<SyncNotice> notices = [];
   final Set<int> seenFolders = {};
 

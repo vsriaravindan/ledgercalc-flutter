@@ -81,6 +81,29 @@ class FakeTransport implements SyncTransport {
   }
 
   @override
+  Future<bool> setFolderCode(int folderId, String secretCode) async {
+    calls.add('folderCode:$folderId=$secretCode');
+    _maybeFail();
+    final i = folders.indexWhere((f) => f.id == folderId);
+    if (i >= 0) {
+      final f = folders[i];
+      folders[i] = SharedFolderRow(
+        id: f.id,
+        localFolderId: f.localFolderId,
+        folderName: f.folderName,
+        secretCode: secretCode,
+        ownerDeviceId: f.ownerDeviceId,
+        ownerName: f.ownerName,
+        permission: f.permission,
+        createdAt: f.createdAt,
+        usedCount: f.usedCount,
+        currency: f.currency,
+      );
+    }
+    return true;
+  }
+
+  @override
   Future<List<SharedMemberRow>> members(int folderId, {bool activeOnly = true}) async {
     calls.add('members:$folderId');
     _maybeFail();
@@ -109,6 +132,20 @@ class FakeTransport implements SyncTransport {
   Future<bool> setMemberActive(int memberId, bool active) async {
     calls.add('memberActive:$memberId=$active');
     _maybeFail();
+    for (var i = 0; i < members_.length; i++) {
+      final m = members_[i];
+      if (m.id == memberId) {
+        members_[i] = SharedMemberRow(
+          id: m.id,
+          sharedFolderId: m.sharedFolderId,
+          deviceId: m.deviceId,
+          displayName: m.displayName,
+          isOwner: m.isOwner,
+          isActive: active,
+          joinedAt: m.joinedAt,
+        );
+      }
+    }
     return true;
   }
 
@@ -214,6 +251,11 @@ class MemoryIdStore implements SyncIdStore {
 
   @override
   Future<void> write(String key, String value) async => values[key] = value;
+
+  @override
+  Future<void> remove(String key) async {
+    values.remove(key);
+  }
 
   @override
   Future<List<String>> keysStartingWith(String prefix) async =>

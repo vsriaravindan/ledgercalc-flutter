@@ -31,6 +31,9 @@ class _NoopSink implements SharedEntrySink {
 
   @override
   Future<void> removeEntry(String id) async {}
+
+  @override
+  Future<List<String>> entryIdsForGroup(String groupId) async => const [];
 }
 
 void main() {

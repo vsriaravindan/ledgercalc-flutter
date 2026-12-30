@@ -22,6 +22,10 @@ abstract class SyncIdStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
 
+  /// Drops one key. Used when a ledger stops sharing and its folder/code
+  /// mapping must go; stores that cannot remove simply keep the key.
+  Future<void> remove(String key) async {}
+
   /// Every key starting with [prefix], for the one lookup that cannot be done by
   /// key alone: turning a server-side `local_entry_id` back into the local uuid
   /// when the reverse entry was never written (an install that pushed its rows
@@ -57,6 +61,9 @@ class SettingSyncIdStore implements SyncIdStore {
 
   @override
   Future<void> write(String key, String value) => _repo.setSetting(key, value);
+
+  @override
+  Future<void> remove(String key) => _repo.deleteSetting(key);
 
   @override
   Future<List<String>> keysStartingWith(String prefix) =>
@@ -104,6 +111,10 @@ abstract class SharedEntrySink {
   /// server row left behind by an older build. Sinks that cannot remove simply
   /// keep it.
   Future<void> removeEntry(String id) async {}
+
+  /// Every entry id in [groupId], tombstones included, so stopping sharing can
+  /// clear the server-row mappings that belonged to that ledger's folder.
+  Future<List<String>> entryIdsForGroup(String groupId) async => const [];
 }
 
 /// [SharedEntrySink] over the real local ledger.
@@ -130,6 +141,10 @@ class LedgerRepositorySink implements SharedEntrySink {
 
   @override
   Future<void> removeEntry(String id) => _repo.removeEntry(id);
+
+  @override
+  Future<List<String>> entryIdsForGroup(String groupId) =>
+      _repo.entryIdsForGroup(groupId);
 }
 
 /// Result of sharing a folder. [code] is what the other person types.
@@ -415,6 +430,78 @@ class SharedLedgerRepository {
     }
   }
 
+  /// Whether this device created the folder behind [groupId]. Reads the live
+  /// member list; offline it answers false, which only changes the wording of
+  /// the stop-sharing confirmation.
+  Future<bool> isOwnerOf(String groupId) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) return false;
+    try {
+      final active = await _transport.members(folderId);
+      return active.any((m) => m.deviceId == deviceId && m.isOwner);
+    } on SyncException {
+      return false;
+    }
+  }
+
+  /// Stops sharing [groupId] on this phone and, as far as the frozen schema
+  /// allows, on every phone linked to it.
+  ///
+  ///  * The owner: retires the six-digit code (so nobody new can join) and
+  ///    deactivates every active member, then detaches locally.
+  ///  * A member: deactivates this device's membership, then detaches locally.
+  ///
+  /// Detaching removes this ledger's folder, code, folder-seen marker and
+  /// per-entry server-row mappings, so every later push/pull is a no-op, the
+  /// ledger reads as Private, and sharing it again creates a fresh folder and
+  /// code instead of reusing the retired one. The local entries are never
+  /// touched. On a network failure nothing is detached and an error is returned;
+  /// the person can try again when back online.
+  Future<SyncOutcome> stopSharing(String groupId) async {
+    final folderId = await folderIdFor(groupId);
+    if (folderId == null) {
+      // Already detached on this phone; clear any stale code so it reads
+      // Private and return.
+      await _ids.remove('sharecode:$groupId');
+      return const SyncOutcome.succeeded();
+    }
+    try {
+      final active = await _transport.members(folderId);
+      final owner = active.any((m) => m.deviceId == deviceId && m.isOwner);
+      if (owner) {
+        await _transport.setFolderCode(folderId, generateSecretCode());
+        for (final m in active) {
+          await _transport.setMemberActive(m.id, false);
+        }
+      } else {
+        await _transport.deactivateDevice(folderId, deviceId);
+      }
+      await _detachLocal(groupId, folderId);
+      return const SyncOutcome.succeeded();
+    } on SyncException catch (e) {
+      return SyncOutcome.failed(_friendly(e));
+    } catch (_) {
+      return const SyncOutcome.failed(
+          'Could not stop sharing. Check your connection and try again.');
+    }
+  }
+
+  /// Removes every local trace of the folder link, leaving the entries alone.
+  Future<void> _detachLocal(String groupId, int folderId) async {
+    final entryIds = await _sink.entryIdsForGroup(groupId);
+    for (final id in entryIds) {
+      await _ids.remove('shareentry:$id');
+      await _ids.remove('dirty:$id');
+    }
+    for (final k in await _ids.keysStartingWith('shareentryrev:$folderId:')) {
+      await _ids.remove(k);
+    }
+    await _ids.remove('sharefolder:$groupId');
+    await _ids.remove('sharecode:$groupId');
+    await _ids.remove('syncfolderid:$groupId');
+    await _ids.remove('syncseen:$folderId');
+  }
+
   // ------------------------------------------------------------- entries
 
   /// One push per entry at a time. An entry added and shared in the same breath
@@ -635,6 +722,21 @@ class SharedLedgerRepository {
     final folderId = await folderIdFor(groupId);
     if (folderId == null) return const PullResult(pulled: 0);
     try {
+      // If this device was a member and its membership is now inactive, the
+      // owner stopped sharing (or removed this phone): stop syncing and detach
+      // so the ledger becomes private locally and no later push can quietly
+      // reach the retired folder. A device with no member row at all is a
+      // backup restored onto a new phone — it keeps pulling from the old
+      // folder, as before.
+      final members = await _transport.members(folderId, activeOnly: false);
+      final mine = members.where((m) => m.deviceId == deviceId).toList();
+      if (mine.isNotEmpty && !mine.any((m) => m.isActive)) {
+        await _detachLocal(groupId, folderId);
+        return const PullResult(
+          pulled: 0,
+          error: 'Sharing was stopped for this ledger. It is Private on this phone now.',
+        );
+      }
       final rows = await _transport.entries(folderId, includeDeleted: true);
       // An older build could upload the same entry twice (re-share, or a lost
       // mapping after backup restore). Those rows share local_entry_id and the

@@ -919,6 +919,31 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
     return s.shareCodeFor(groupId);
   }
 
+  /// Whether this phone created the shared folder behind [groupId] — decides
+  /// the wording of the stop-sharing confirmation.
+  Future<bool> isShareOwner(String groupId) async {
+    final s = _sync;
+    if (s == null) return false;
+    return s.isOwnerOf(groupId);
+  }
+
+  /// Stops sharing one ledger. The server side is revoked first (code retired
+  /// and members deactivated for the owner, this device deactivated for a
+  /// member); only on success is the local link removed, the group's share code
+  /// cleared and the ledger left as a Private copy with all its entries.
+  Future<SyncOutcome> stopSharingGroup(String groupId) async {
+    final s = _sync;
+    if (s == null) {
+      return const SyncOutcome.failed('Sharing is not set up on this device.');
+    }
+    await flushPendingPushes();
+    final outcome = await s.stopSharing(groupId);
+    if (!outcome.ok) return outcome;
+    await _repo.setGroupShareCode(groupId, null);
+    await refresh();
+    return outcome;
+  }
+
   /// Pulls from every shared ledger this device has ever joined or shared.
   /// Returns how many rows arrived, so the caller can say "3 new entries from
   /// petrol".
@@ -939,7 +964,19 @@ class LedgerStore extends ChangeNotifier with WidgetsBindingObserver {
       await flushPendingPushes();
       final r = await s.pullAll();
       _lastSyncError = r.error;
-      if (r.pulled > 0) {
+      // A pull can detach a ledger when its owner stopped sharing (the sync
+      // layer drops the folder/code mapping). Mirror that on the group row so
+      // the Private chip and the picker update without a restart.
+      var shareChanged = false;
+      for (final g in _snapshot.groups) {
+        final code = g.shareCode;
+        if (code == null || code.isEmpty) continue;
+        if (await s.shareCodeFor(g.id) == null) {
+          await _repo.setGroupShareCode(g.id, null);
+          shareChanged = true;
+        }
+      }
+      if (r.pulled > 0 || shareChanged) {
         await refresh();
       }
       await refreshNotices();

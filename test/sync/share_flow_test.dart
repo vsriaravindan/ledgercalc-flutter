@@ -167,6 +167,161 @@ void main() {
     await mate.close();
   });
 
+  test('owner stops sharing: code retired, everyone stops syncing, entries stay',
+      () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    final mate = Phone('visga', server);
+    await owner.boot();
+    await mate.boot();
+
+    await owner.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 16000,
+      categoryId: 'transport',
+      note: 'petrol',
+    );
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    final ownerId = owner.store.activeGroupId!;
+    await owner.store.flushPendingPushes();
+    final join = await mate.store.joinByCode(share.code!);
+    expect(join.ok, isTrue, reason: join.error ?? '');
+    final mateId = mate.store.activeGroupId!;
+    expect(mate.store.snapshot.activeGroup!.shareCode, share.code);
+
+    final stop = await owner.store.stopSharingGroup(ownerId);
+    expect(stop.ok, isTrue, reason: stop.error ?? '');
+    expect(owner.store.snapshot.groups.firstWhere((g) => g.id == ownerId).shareCode,
+        isNull);
+    expect(await owner.store.shareCodeFor(ownerId), isNull);
+    // The old code no longer finds the folder; nobody is an active member.
+    expect(await server.findFoldersByCode(share.code!), isEmpty);
+    expect(server.members_.where((m) => m.isActive), isEmpty);
+    expect(owner.store.snapshot.entries.any((e) => e.note == 'petrol'), isTrue,
+        reason: 'stopping sharing must never delete local entries');
+
+    // The member's next sync notices the stop, detaches, and keeps the copy.
+    await mate.store.syncNow();
+    expect(mate.store.lastSyncError, contains('stopped'));
+    expect(mate.store.snapshot.groups.firstWhere((g) => g.id == mateId).shareCode,
+        isNull);
+    expect(await mate.store.shareCodeFor(mateId), isNull);
+    expect(mate.store.snapshot.entries.any((e) => e.note == 'petrol'), isTrue);
+
+    // A write after the stop must never reach the retired folder.
+    final addsBefore = server.calls.where((c) => c.startsWith('addEntry')).length;
+    await mate.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 500,
+      categoryId: 'food',
+      note: 'after stop',
+    );
+    await mate.store.flushPendingPushes();
+    expect(server.calls.where((c) => c.startsWith('addEntry')).length, addsBefore);
+
+    // Sharing the owner's ledger again starts fresh and uploads the rows.
+    final again = await owner.store.shareActiveGroup();
+    expect(again.ok, isTrue, reason: again.error ?? '');
+    expect(again.code, isNot(share.code));
+    expect(server.folders, hasLength(2));
+    await owner.store.flushPendingPushes();
+    final newFolder = server.folders.last;
+    expect(
+      server.entryRows.any((r) => r.sharedFolderId == newFolder.id && r.label == 'petrol'),
+      isTrue,
+      reason: 'old per-entry mappings must not make the new folder look uploaded',
+    );
+
+    await owner.close();
+    await mate.close();
+  });
+
+  test('a member stops sharing: leaves the folder, keeps a private copy',
+      () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    final mate = Phone('visga', server);
+    await owner.boot();
+    await mate.boot();
+
+    final share = await owner.store.shareActiveGroup();
+    expect(share.ok, isTrue, reason: share.error ?? '');
+    final ownerId = owner.store.activeGroupId!;
+    final join = await mate.store.joinByCode(share.code!);
+    expect(join.ok, isTrue, reason: join.error ?? '');
+    final mateId = mate.store.activeGroupId!;
+    await mate.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 2500,
+      categoryId: 'food',
+      note: 'mate tea',
+    );
+    await mate.store.flushPendingPushes();
+    await owner.store.syncNow();
+    expect(owner.store.snapshot.entries.any((e) => e.note == 'mate tea'), isTrue);
+
+    final stop = await mate.store.stopSharingGroup(mateId);
+    expect(stop.ok, isTrue, reason: stop.error ?? '');
+    expect(mate.store.snapshot.activeGroup!.shareCode, isNull);
+    expect(await mate.store.shareCodeFor(mateId), isNull);
+    expect(mate.store.snapshot.entries.any((e) => e.note == 'mate tea'), isTrue,
+        reason: 'leaving keeps the local copy');
+    expect(server.members_.firstWhere((m) => m.deviceId == 'dev-visga').isActive,
+        isFalse);
+    expect(server.members_.firstWhere((m) => m.deviceId == 'dev-sri').isActive,
+        isTrue);
+
+    // The owner is still shared and the code still works for someone else.
+    expect(owner.store.snapshot.groups.firstWhere((g) => g.id == ownerId).shareCode,
+        share.code);
+    final third = Phone('third', server);
+    await third.boot();
+    final thirdJoin = await third.store.joinByCode(share.code!);
+    expect(thirdJoin.ok, isTrue, reason: thirdJoin.error ?? '');
+
+    // The member's entries after stopping never reach the folder.
+    final addsBefore = server.calls.where((c) => c.startsWith('addEntry')).length;
+    await mate.store.addEntry(
+      type: EntryType.expense,
+      amountCents: 900,
+      categoryId: 'food',
+      note: 'after leaving',
+    );
+    await mate.store.flushPendingPushes();
+    expect(server.calls.where((c) => c.startsWith('addEntry')).length, addsBefore);
+    await owner.store.syncNow();
+    expect(owner.store.snapshot.entries.any((e) => e.note == 'after leaving'), isFalse);
+
+    await owner.close();
+    await mate.close();
+    await third.close();
+  });
+
+  test('stopping sharing while offline fails without detaching the ledger',
+      () async {
+    final server = FakeTransport();
+    final owner = Phone('sri', server);
+    await owner.boot();
+    final share = await owner.store.shareActiveGroup();
+    final id = owner.store.activeGroupId!;
+    expect(share.ok, isTrue);
+
+    server.failWith = const SyncException('No internet connection.');
+    final stop = await owner.store.stopSharingGroup(id);
+    expect(stop.ok, isFalse);
+    expect(owner.store.snapshot.groups.firstWhere((g) => g.id == id).shareCode,
+        share.code);
+    expect(await owner.store.shareCodeFor(id), share.code);
+
+    // Back online the same action succeeds.
+    server.failWith = null;
+    final retry = await owner.store.stopSharingGroup(id);
+    expect(retry.ok, isTrue, reason: retry.error ?? '');
+    expect(await owner.store.shareCodeFor(id), isNull);
+    await owner.close();
+  });
+
   // The bug the person reported: the owner of a shared ledger presses "Pull new
   // entries now" and their own entries come back a second time.
   //

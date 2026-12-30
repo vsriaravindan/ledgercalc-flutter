@@ -21,6 +21,10 @@ abstract class SyncTransport {
   Future<SharedFolderRow> createFolder(SharedFolderRow draft);
   Future<bool> setFolderUsedCount(int folderId, int usedCount);
 
+  /// Replaces the join code on a folder. Used when the owner stops sharing so
+  /// the old six-digit code no longer finds the folder.
+  Future<bool> setFolderCode(int folderId, String secretCode);
+
   Future<List<SharedMemberRow>> members(int folderId, {bool activeOnly = true});
   Future<SharedMemberRow> addMember(SharedMemberRow draft);
   Future<bool> setMemberActive(int memberId, bool active);

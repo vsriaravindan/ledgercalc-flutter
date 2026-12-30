@@ -54,8 +54,13 @@ Future<LedgerStore> _store(WidgetTester tester) async {
   }))!;
 }
 
-/// visa (private) + a2 calc (shared), with visa selected.
-Future<String> _twoLedgers(WidgetTester tester, LedgerStore store) async {
+/// visa (private) + a2 calc (shared); visa is selected unless [activeName] says
+/// otherwise.
+Future<String> _twoLedgers(
+  WidgetTester tester,
+  LedgerStore store, {
+  String activeName = 'visa',
+}) async {
   return (await tester.runAsync(() async {
     final visaId = store.activeGroupId!;
     await store.renameGroup(visaId, 'visa');
@@ -70,7 +75,7 @@ Future<String> _twoLedgers(WidgetTester tester, LedgerStore store) async {
     final r = await store.shareGroupById(a2.id);
     expect(r.ok, isTrue, reason: r.error ?? '');
     await store.flushPendingPushes();
-    await store.selectGroup(visaId);
+    await store.selectGroup(activeName == 'a2 calc' ? a2.id : visaId);
     return r.code!;
   }))!;
 }
@@ -124,6 +129,35 @@ void main() {
     await _tapAndSettle(tester, find.byTooltip('Close').last);
     expect(find.text('Shared'), findsOneWidget);
     expect(find.text('Private'), findsNothing);
+  });
+
+  testWidgets('stopping sharing confirms, then turns the ledger Private',
+      (tester) async {
+    final store = await _store(tester);
+    await _twoLedgers(tester, store, activeName: 'a2 calc');
+    final a2 = store.snapshot.groups.firstWhere((g) => g.name == 'a2 calc');
+    await _boot(tester, store);
+
+    expect(find.text('Shared'), findsOneWidget);
+    await _tapAndSettle(tester, find.text('Shared'));
+    expect(find.text('Stop sharing'), findsOneWidget);
+
+    await _tapAndSettle(tester, find.text('Stop sharing'));
+    expect(find.text("Stop sharing 'a2 calc'?"), findsOneWidget);
+    expect(find.textContaining('The six-digit code stops working'), findsOneWidget);
+
+    await _tapAndSettle(
+        tester, find.widgetWithText(TextButton, 'Stop sharing'));
+    expect(find.text('Private ledger'), findsOneWidget);
+    expect(find.text('Share this ledger'), findsOneWidget);
+    expect(find.text('Sharing stopped. This ledger is Private now.'), findsOneWidget);
+    expect(await tester.runAsync(() => store.shareCodeFor(a2.id)), isNull);
+    expect(store.snapshot.groups.firstWhere((g) => g.id == a2.id).shareCode,
+        isNull);
+
+    await _tapAndSettle(tester, find.byTooltip('Close').last);
+    expect(find.text('Private'), findsOneWidget);
+    expect(find.text('Shared'), findsNothing);
   });
 
   testWidgets('the picker marks every ledger and shares a row without switching',
