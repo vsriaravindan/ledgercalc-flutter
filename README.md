@@ -1,4 +1,4 @@
-# LedgerCalc 7.5.9
+# LedgerCalc 7.5.10
 
 An offline ledger with a calculator at its centre, for Android. Entries are
 typed — money in or money out — and the calculator writes straight into the
@@ -155,7 +155,7 @@ flutter run -d <device-id>  # a phone, if one is attached
 
 ```bash
 flutter analyze     # -> No issues found!
-flutter test        # -> 426 tests, all passing
+flutter test        # -> 428 tests, all passing
 TZ=Asia/Kolkata flutter test   # same results, no failures
 ```
 

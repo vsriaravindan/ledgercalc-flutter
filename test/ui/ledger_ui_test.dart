@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:ledgercalc/src/data/db.dart';
 import 'package:ledgercalc/src/data/ledger_repository.dart';
 import 'package:ledgercalc/src/domain/expr_engine.dart';
@@ -270,6 +271,44 @@ void main() {
       expect(find.text('No entries this month'), findsOneWidget);
       expect(find.text('Add entry'), findsOneWidget);
       expect(find.text('Add an entry'), findsNothing);
+    });
+
+    testWidgets('an empty new month points to earlier entries instead of looking deleted',
+        (tester) async {
+      _phoneSurface(tester);
+      final store = await _freshStore(tester);
+      final now = DateTime.now();
+      final prev = DateTime(now.year, now.month - 1, 15, 12);
+      final prevLabel = DateFormat('MMMM yyyy').format(prev);
+      await real(tester, () async {
+        await store.addEntry(
+          type: EntryType.expense,
+          amountCents: 7500,
+          categoryId: 'food',
+          note: 'Earlier month entry',
+          occurredAt: prev.millisecondsSinceEpoch,
+        );
+        await store.setMonth(now.year * 100 + now.month);
+      });
+      await tester.pumpWidget(
+          _app(store, LedgerScreen(store: store, onOpenCalc: () {})));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('No entries this month'), findsOneWidget);
+      expect(find.textContaining('Nothing was deleted'), findsOneWidget);
+      expect(find.text('View $prevLabel'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('View $prevLabel'),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('View $prevLabel'));
+      await tester.pump();
+      await real(tester, () => Future<void>.delayed(const Duration(milliseconds: 120)));
+      expect(find.text('Earlier month entry'), findsOneWidget);
+      expect(find.text('No entries this month'), findsNothing);
     });
 
     testWidgets('delete removes the row and undo puts it back', (tester) async {

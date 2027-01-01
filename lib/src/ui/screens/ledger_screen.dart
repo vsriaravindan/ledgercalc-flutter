@@ -358,7 +358,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         // pushed the whole activity list below the fold.
         SliverToBoxAdapter(child: _entryTools()),
         if (snap.entries.isEmpty)
-          SliverToBoxAdapter(child: _empty())
+          SliverToBoxAdapter(child: _empty(snap))
         else
           SliverList.builder(
             itemCount: snap.entries.length,
@@ -1504,8 +1504,20 @@ class _LedgerScreenState extends State<LedgerScreen> {
     );
   }
 
-  Widget _empty() {
+  Widget _empty(LedgerSnapshot snap) {
     final filtered = !s.filter.isEmpty;
+    // A ledger that has entries in another month is NOT empty. At the turn of
+    // the month the view opens on the new, still-empty month, which made real
+    // December entries look deleted on 1 January. Offer a one-tap jump.
+    int? otherMonth;
+    if (!filtered && !s.allMonths) {
+      final keys = snap.monthly.keys.where((k) => k != s.monthKey).toList()
+        ..sort();
+      if (keys.isNotEmpty) otherMonth = keys.last;
+    }
+    final otherLabel = otherMonth == null
+        ? null
+        : DateFormat('MMMM yyyy').format(_monthDate(otherMonth));
     return Padding(
       padding: const EdgeInsets.fromLTRB(Metrics.pad, 34, Metrics.pad, 20),
       child: Glass(
@@ -1528,10 +1540,24 @@ class _LedgerScreenState extends State<LedgerScreen> {
             Text(
               filtered
                   ? 'Try a different search, or clear the filters to see everything.'
-                  : 'Tap Add entry below, or use the calculator and commit a result.',
+                  : otherMonth != null
+                      ? 'Nothing was deleted. Your entries from $otherLabel are '
+                          'still here — open that month to see them.'
+                      : 'Tap Add entry below, or use the calculator and commit a result.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (otherMonth != null) ...[
+              const SizedBox(height: 16),
+              Btn3(
+                label: 'View $otherLabel',
+                kind: BtnKind.ghost,
+                icon: const Icon(Icons.calendar_month_rounded),
+                expand: true,
+                height: 44,
+                onTap: () => s.setMonth(otherMonth!),
+              ),
+            ],
           ],
         ),
       ),

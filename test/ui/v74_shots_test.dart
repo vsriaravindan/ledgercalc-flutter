@@ -15,6 +15,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:ledgercalc/src/data/db.dart';
 import 'package:ledgercalc/src/data/ledger_repository.dart';
 import 'package:ledgercalc/src/data/notice.dart';
@@ -183,8 +184,8 @@ void main() {
     expect(find.text('Budgets'), findsNothing);
     await _shot(tester, '10-all-months');
 
-    // Back to a month, then select mode.
-    await tester.tap(find.text('Dec'));
+    // Back to the current month (today's month, wherever the clock is), then select mode.
+    await tester.tap(find.text(DateFormat('MMM').format(DateTime.now())).first);
     await tester.pump();
     for (var i = 0; i < 8; i++) {
       await tester.runAsync(() =>

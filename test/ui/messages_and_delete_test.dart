@@ -44,6 +44,10 @@ Future<LedgerStore> _freshStore(WidgetTester tester, {String tag = 'ui'}) async 
     await repo.seedIfEmpty();
     final store = LedgerStore(repo);
     await store.init();
+    // Messages carry their own dates, which can fall in the previous month
+    // when the suite runs on the 1st; view all months so snapshot assertions
+    // are about what was added, not which month the clock is in.
+    await store.setAllMonths(true);
     return store;
   }))!;
   await real(tester, () => Future<void>.delayed(const Duration(milliseconds: 120)));
