@@ -186,6 +186,7 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
   bool _busy = false;
   bool _syncing = false;
   bool _stopping = false;
+  bool _joining = false;
   bool _copied = false;
   bool _isOwner = false;
   bool _ownerKnown = false;
@@ -208,6 +209,44 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
       _isOwner = owner;
       _ownerKnown = true;
     });
+  }
+
+  /// Joins someone else's ledger by its six-digit code from any share sheet.
+  /// On success the joined ledger becomes the open one and the sheet closes
+  /// onto it, so the entries that just arrived are on screen.
+  Future<void> _joinWithCode() async {
+    final code = await showJoinCodeDialog(context);
+    if (code == null || !mounted) return;
+    setState(() {
+      _joining = true;
+      _note = null;
+    });
+    try {
+      final r = await s.joinByCode(code);
+      if (!mounted) return;
+      if (r.ok) {
+        await s.selectGroup(s.activeGroupId);
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.pop(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(SnackBar(content: Text(joinResultMessage(r))));
+        return;
+      }
+      setState(() {
+        _joining = false;
+        _note = r.error ?? 'Could not join that ledger.';
+        _noteIsError = true;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _joining = false;
+          _note = 'Could not join: $e';
+          _noteIsError = true;
+        });
+      }
+    }
   }
 
   Future<void> _confirmStop() async {
@@ -538,13 +577,33 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                Btn3(
-                  label: 'Share this ledger',
-                  icon: const Icon(Icons.people_alt_rounded),
-                  expand: true,
-                  height: 50,
-                  busy: _busy,
-                  onTap: ready && !_busy ? _share : null,
+                // Share this ledger or join someone else's by code, side by
+                // side — the two halves of sharing a ledger live together.
+                Row(
+                  children: [
+                    Expanded(
+                      child: Btn3(
+                        label: 'Share ledger',
+                        icon: const Icon(Icons.people_alt_rounded),
+                        height: 50,
+                        labelSize: 13.5,
+                        busy: _busy,
+                        onTap: ready && !_busy ? _share : null,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Btn3(
+                        label: 'Join with code',
+                        kind: BtnKind.ghost,
+                        icon: const Icon(Icons.key_rounded),
+                        height: 50,
+                        labelSize: 13.5,
+                        busy: _joining,
+                        onTap: ready && !_joining ? _joinWithCode : null,
+                      ),
+                    ),
+                  ],
                 ),
                 if (!ready)
                   Padding(
@@ -598,14 +657,33 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Btn3(
-                  label: 'Pull new entries now',
-                  kind: BtnKind.ghost,
-                  icon: const Icon(Icons.sync_rounded),
-                  expand: true,
-                  height: 48,
-                  busy: _syncing,
-                  onTap: _syncing ? null : _sync,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Btn3(
+                        label: 'Pull entries',
+                        semanticLabel: 'Pull new entries now',
+                        kind: BtnKind.ghost,
+                        icon: const Icon(Icons.sync_rounded),
+                        height: 48,
+                        labelSize: 13.5,
+                        busy: _syncing,
+                        onTap: _syncing ? null : _sync,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Btn3(
+                        label: 'Join with code',
+                        kind: BtnKind.ghost,
+                        icon: const Icon(Icons.key_rounded),
+                        height: 48,
+                        labelSize: 13.5,
+                        busy: _joining,
+                        onTap: ready && !_joining ? _joinWithCode : null,
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 9),
                 Text(
@@ -661,15 +739,39 @@ class _ShareLedgerSheetState extends State<_ShareLedgerSheet> {
   }
 }
 
-/// The six-digit join prompt, shared by the ledger picker and Settings.
-Future<String?> showJoinCodeDialog(BuildContext context) async {
-  final ctl = TextEditingController();
-  final code = await showDialog<String>(
+/// The six-digit join prompt, shared by the share sheet, the ledger picker and
+/// Settings. The controller lives in the dialog's own State so it is disposed
+/// with the route, after the closing animation — not while the field is still
+/// being painted.
+Future<String?> showJoinCodeDialog(BuildContext context) {
+  return showDialog<String>(
     context: context,
-    builder: (ctx) => AlertDialog(
+    builder: (_) => const _JoinCodeDialog(),
+  );
+}
+
+class _JoinCodeDialog extends StatefulWidget {
+  const _JoinCodeDialog();
+
+  @override
+  State<_JoinCodeDialog> createState() => _JoinCodeDialogState();
+}
+
+class _JoinCodeDialogState extends State<_JoinCodeDialog> {
+  final _ctl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
       title: const Text('Join a ledger'),
       content: TextField(
-        controller: ctl,
+        controller: _ctl,
         autofocus: true,
         keyboardType: TextInputType.number,
         maxLength: 6,
@@ -682,17 +784,14 @@ Future<String?> showJoinCodeDialog(BuildContext context) async {
         decoration: const InputDecoration(hintText: '123456'),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         TextButton(
-          onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
+          onPressed: () => Navigator.pop(context, _ctl.text.trim()),
           child: const Text('Join'),
         ),
       ],
-    ),
-  );
-  ctl.dispose();
-  if (code == null || code.isEmpty) return null;
-  return code;
+    );
+  }
 }
 
 /// The one sentence a join result deserves, whether it came from Settings or

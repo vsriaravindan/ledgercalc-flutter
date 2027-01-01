@@ -33,21 +33,26 @@ Future<void> _tapAndSettle(WidgetTester tester, Finder finder,
   }
 }
 
-Future<LedgerStore> _store(WidgetTester tester) async {
+Future<LedgerStore> _store(
+  WidgetTester tester, {
+  FakeTransport? transport,
+  String deviceId = 'dev-owner',
+  String name = 'Sri',
+}) async {
   return (await tester.runAsync(() async {
     final dir = Directory.systemTemp.createTempSync('lc_share_status_');
     final db = await Db.openAt('${dir.path}/s.db');
     final repo = LedgerRepository(db);
     await repo.seedIfEmpty();
-    await repo.setSetting('device_id', 'dev-owner');
-    await repo.setSetting('display_name', 'Sri');
+    await repo.setSetting('device_id', deviceId);
+    await repo.setSetting('display_name', name);
     final store = LedgerStore(repo);
     await store.init();
     store.attachSync(SharedLedgerRepository(
-      transport: FakeTransport(),
+      transport: transport ?? FakeTransport(),
       ids: SettingSyncIdStore(repo),
       sink: LedgerRepositorySink(repo),
-      deviceId: 'dev-owner',
+      deviceId: deviceId,
       displayName: await repo.setting('display_name', ''),
     ));
     return store;
@@ -113,10 +118,10 @@ void main() {
 
     await _tapAndSettle(tester, find.text('Private'));
     expect(find.text('Private ledger'), findsOneWidget);
-    expect(find.text('Share this ledger'), findsOneWidget);
-    expect(find.text('Join a ledger with code'), findsNothing);
+    expect(find.text('Share ledger'), findsOneWidget);
+    expect(find.text('Join with code'), findsOneWidget);
 
-    await _tapAndSettle(tester, find.text('Share this ledger'));
+    await _tapAndSettle(tester, find.text('Share ledger'));
     final visaId = store.snapshot.activeGroup!.id;
     final code =
         store.snapshot.groups.firstWhere((g) => g.id == visaId).shareCode;
@@ -149,7 +154,8 @@ void main() {
     await _tapAndSettle(
         tester, find.widgetWithText(TextButton, 'Stop sharing'));
     expect(find.text('Private ledger'), findsOneWidget);
-    expect(find.text('Share this ledger'), findsOneWidget);
+    expect(find.text('Share ledger'), findsOneWidget);
+    expect(find.text('Join with code'), findsOneWidget);
     expect(find.text('Sharing stopped. This ledger is Private now.'), findsOneWidget);
     expect(await tester.runAsync(() => store.shareCodeFor(a2.id)), isNull);
     expect(store.snapshot.groups.firstWhere((g) => g.id == a2.id).shareCode,
@@ -176,7 +182,7 @@ void main() {
     // Share visa from its row chip; the picker stays on top of visa's page.
     await _tapAndSettle(tester, find.text('Private').last);
     expect(find.text('Private ledger'), findsOneWidget);
-    await _tapAndSettle(tester, find.text('Share this ledger'));
+    await _tapAndSettle(tester, find.text('Share ledger'));
     final visaId = store.snapshot.groups.firstWhere((g) => g.name == 'visa').id;
     final visaCode =
         store.snapshot.groups.firstWhere((g) => g.id == visaId).shareCode!;
@@ -188,5 +194,40 @@ void main() {
     expect(find.text('Private'), findsNothing);
     expect(find.text('Shared · $a2Code'), findsOneWidget);
     expect(find.text('Shared · $visaCode'), findsOneWidget);
+  });
+
+  testWidgets('Join with code sits next to Share ledger and joins a friend ledger',
+      (tester) async {
+    final server = FakeTransport();
+    final owner =
+        await _store(tester, transport: server, deviceId: 'dev-owner', name: 'Sri');
+    final code = (await tester.runAsync(() async {
+      await owner.addEntry(
+        type: EntryType.expense,
+        amountCents: 40500,
+        categoryId: 'food',
+        note: 'Poori',
+      );
+      final r = await owner.shareActiveGroup();
+      await owner.flushPendingPushes();
+      return r.code!;
+    }))!;
+    final mate =
+        await _store(tester, transport: server, deviceId: 'dev-visga', name: 'Visga');
+    await _boot(tester, mate);
+
+    await _tapAndSettle(tester, find.text('Private'));
+    expect(find.text('Share ledger'), findsOneWidget);
+    expect(find.text('Join with code'), findsOneWidget);
+
+    await _tapAndSettle(tester, find.text('Join with code'));
+    expect(find.text('Join a ledger'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, code);
+    await _tapAndSettle(tester, find.widgetWithText(TextButton, 'Join'));
+
+    expect(mate.snapshot.activeGroup?.name, 'Personal');
+    expect(mate.snapshot.entries.any((e) => e.note == 'Poori'), isTrue);
+    expect(find.text('Poori'), findsOneWidget);
+    expect(find.textContaining('Joined Personal'), findsOneWidget);
   });
 }
